@@ -4,6 +4,8 @@ import jakarta.annotation.PreDestroy;
 import software.amazon.awssdk.auth.credentials.AwsCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import uk.appsthatmatter.koonj.server.storageauth.CredentialTarget;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import software.amazon.awssdk.core.checksums.RequestChecksumCalculation;
 import software.amazon.awssdk.core.checksums.ResponseChecksumValidation;
@@ -44,11 +46,35 @@ import java.util.function.Consumer;
 public class S3CompatibleStorageConnector implements StorageConnector, AutoCloseable {
     private static final Duration METADATA_REQUEST_TIMEOUT = Duration.ofSeconds(8);
     private static final int MEMORY_FILE_LIMIT = 8 * 1024 * 1024;
+    public static final int DEFAULT_MAX_CONNECTIONS = 64;
+    // Each concurrent file queues all of its parts; a 1 GB file alone is about 128 parts.
+    private static final int MAX_PENDING_CONNECTION_ACQUIRES = 10_000;
+    public static final Duration DEFAULT_CONNECTION_ACQUIRE_TIMEOUT = Duration.ofMinutes(10);
     private final S3CredentialFactory credentialFactory;
+    private final int maxConnections;
+    private final Duration connectionAcquireTimeout;
     private final Map<ClientConfig, Clients> clients = new ConcurrentHashMap<>();
 
     public S3CompatibleStorageConnector(S3CredentialFactory credentialFactory) {
+        this(credentialFactory, DEFAULT_MAX_CONNECTIONS, DEFAULT_CONNECTION_ACQUIRE_TIMEOUT);
+    }
+
+    /**
+     * A multipart upload queues every part of a file at once, so parts beyond {@code maxConnections}
+     * wait for a pooled connection. The acquire timeout must cover that wait for the largest files;
+     * Netty's 10 second default aborted uploads of files around 1 GB on slower endpoints.
+     */
+    @Autowired
+    public S3CompatibleStorageConnector(S3CredentialFactory credentialFactory,
+                                        @Value("${koonj.storage.s3.max-connections:64}") int maxConnections,
+                                        @Value("${koonj.storage.s3.connection-acquire-timeout:10m}") Duration connectionAcquireTimeout) {
+        if (maxConnections < 1) throw new IllegalArgumentException("koonj.storage.s3.max-connections must be at least 1");
+        if (connectionAcquireTimeout.isNegative() || connectionAcquireTimeout.isZero()) {
+            throw new IllegalArgumentException("koonj.storage.s3.connection-acquire-timeout must be positive");
+        }
         this.credentialFactory = credentialFactory;
+        this.maxConnections = maxConnections;
+        this.connectionAcquireTimeout = connectionAcquireTimeout;
     }
 
     private record ClientConfig(CredentialTarget target, StorageAuthMode authMode,
@@ -97,7 +123,9 @@ public class S3CompatibleStorageConnector implements StorageConnector, AutoClose
                         .overrideConfiguration(options -> options.addExecutionInterceptor(StorageSdkErrors.S3))
                         .requestChecksumCalculation(RequestChecksumCalculation.WHEN_REQUIRED)
                         .responseChecksumValidation(ResponseChecksumValidation.WHEN_REQUIRED)
-                        .httpClientBuilder(NettyNioAsyncHttpClient.builder().maxConcurrency(64).maxPendingConnectionAcquires(256))
+                        .httpClientBuilder(NettyNioAsyncHttpClient.builder().maxConcurrency(maxConnections)
+                                .maxPendingConnectionAcquires(MAX_PENDING_CONNECTION_ACQUIRES)
+                                .connectionAcquisitionTimeout(connectionAcquireTimeout))
                         .multipartEnabled(true)
                         .multipartConfiguration(multipart -> multipart.thresholdInBytes(16L * 1024 * 1024)
                                 .minimumPartSizeInBytes(8L * 1024 * 1024).apiCallBufferSizeInBytes(32L * 1024 * 1024));

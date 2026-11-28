@@ -694,6 +694,10 @@ Mounted routes match the longest canonical mount prefix. Run a worker with `KOON
 | `KOONJ_TRANSFER_BACKEND_JOBS` | 8 | Active jobs per bucket or mounted domain across workers. One slot is reserved for interactive work. |
 | `KOONJ_TRANSFER_MAX_PARALLEL_FILES` | 24 | Concurrent files per transfer job |
 | `KOONJ_TRANSFER_IN_FLIGHT_MIB` | 512 | In-flight file size budget per transfer job |
+| `KOONJ_S3_MAX_CONNECTIONS` | 64 | Pooled S3 connections per storage connection on each server or worker instance |
+| `KOONJ_S3_CONNECTION_ACQUIRE_TIMEOUT` | 10m | How long a queued multipart part waits for a pooled S3 connection |
+
+Files over 16 MiB upload in 8 MiB parts, and every part is queued at once, so a 1 GiB file queues about 128 parts behind the S3 connection pool. If archives of large files fail with `Could not communicate with the S3 endpoint`, check the server log for the `StorageSdkErrors` warning. If it reports `Acquire operation took longer than ...`, increase `KOONJ_S3_CONNECTION_ACQUIRE_TIMEOUT`. For slow self-hosted endpoints such as LocalStack or a small MinIO, lowering `KOONJ_S3_MAX_CONNECTIONS` can also help.
 
 The backend job cap bounds aggregate file concurrency and byte exposure through the per-job limits. Configure identical cluster-wide limits on workers. The relay batches dispatch across projects. A job that cannot obtain capacity is rescheduled briefly so other projects can proceed.
 
