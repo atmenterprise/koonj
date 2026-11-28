@@ -1,5 +1,7 @@
 package uk.appsthatmatter.koonj.server.storageauth;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
 import software.amazon.awssdk.core.exception.SdkClientException;
 import software.amazon.awssdk.core.interceptor.Context;
@@ -9,6 +11,8 @@ import software.amazon.awssdk.services.s3.model.S3Exception;
 
 public final class StorageSdkErrors implements ExecutionInterceptor {
     public static final StorageSdkErrors S3 = new StorageSdkErrors(null);
+    public static final String COMMUNICATION_FAILURE = "Could not communicate with the S3 endpoint";
+    private static final Logger LOG = LoggerFactory.getLogger(StorageSdkErrors.class);
 
     private final String credentialError;
 
@@ -35,6 +39,20 @@ public final class StorageSdkErrors implements ExecutionInterceptor {
             }
             return builder.build();
         }
-        return SdkClientException.create("Could not communicate with the S3 endpoint");
+        // The replacement keeps no cause, so record what actually failed (timeouts, pool exhaustion, resets).
+        LOG.warn("{} request={} cause={}", COMMUNICATION_FAILURE,
+                context.request().getClass().getSimpleName(), describe(failure));
+        return SdkClientException.create(COMMUNICATION_FAILURE);
+    }
+
+    static String describe(Throwable failure) {
+        var chain = new StringBuilder();
+        for (Throwable cause = failure; cause != null && chain.length() < 1024; cause = cause.getCause()) {
+            if (!chain.isEmpty()) chain.append(" <- ");
+            chain.append(cause.getClass().getSimpleName());
+            if (cause.getMessage() != null) chain.append(": ").append(cause.getMessage().lines().findFirst().orElse(""));
+            if (cause.getCause() == cause) break;
+        }
+        return chain.toString();
     }
 }

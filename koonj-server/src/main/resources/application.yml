@@ -93,6 +93,12 @@ springdoc:
     path: /swagger-ui/start
 
 koonj:
+  storage:
+    s3:
+      # Connections per S3 connection configuration, shared by all transfers on this instance.
+      max-connections: ${KOONJ_S3_MAX_CONNECTIONS:64}
+      # How long a queued multipart part may wait for a pooled connection before the upload fails.
+      connection-acquire-timeout: ${KOONJ_S3_CONNECTION_ACQUIRE_TIMEOUT:10m}
   transfer:
     embedded-jobs: ${KOONJ_TRANSFER_EMBEDDED_JOBS:1}
     case-insensitive-mounts: ${KOONJ_TRANSFER_CASE_INSENSITIVE_MOUNTS:true}
