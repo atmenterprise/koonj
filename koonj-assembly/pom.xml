@@ -13,6 +13,10 @@
     <properties>
         <deployment.version>${project.version}</deployment.version>
         <deployment.name>koonj-${deployment.version}</deployment.name>
+        <!-- CLI bundle: compose files that pull published images instead of building them -->
+        <cli.bundle.name>koonj-cli-${deployment.version}</cli.bundle.name>
+        <cli.image.namespace>appsthatmatter</cli.image.namespace>
+        <cli.bundle.staging>${project.build.directory}/cli-bundle</cli.bundle.staging>
     </properties>
 
     <dependencies>
@@ -42,6 +46,74 @@
 
     <build>
         <plugins>
+            <!-- Derive the CLI bundle's compose file from deploy/docker so the two never drift:
+                 drop build: blocks, point Koonj services at published images pinned to this
+                 version, and let the transfer worker pull the server image. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-antrun-plugin</artifactId>
+                <version>${maven-antrun-plugin.version}</version>
+                <executions>
+                    <execution>
+                        <id>prepare-cli-bundle</id>
+                        <phase>prepare-package</phase>
+                        <goals><goal>run</goal></goals>
+                        <configuration>
+                            <target>
+                                <delete dir="${cli.bundle.staging}"/>
+                                <copy todir="${cli.bundle.staging}">
+                                    <fileset dir="${project.basedir}/../deploy/docker">
+                                        <include name="docker-compose.yml"/>
+                                        <include name=".env.example"/>
+                                    </fileset>
+                                </copy>
+                                <property name="compose" value="${cli.bundle.staging}/docker-compose.yml"/>
+                                <!-- Ant expands ${dollar} after Maven interpolation, giving a literal
+                                     Compose ${KOONJ_VERSION:-...} placeholder. -->
+                                <property name="dollar" value="$"/>
+                                <!-- build:\n  context: ...\n  dockerfile: ... -->
+                                <replaceregexp file="${compose}" flags="g"
+                                               match="(?m)^[ ]+build:[ ]*\r?\n[ ]+context:[^\n]*\n[ ]+dockerfile:[^\n]*\n"
+                                               replace=""/>
+                                <!-- image: [&anchor ]koonj-<name>:${KOONJ_VERSION:-latest} -->
+                                <replaceregexp file="${compose}" flags="g"
+                                               match="(?m)^([ ]+image:[ ]+(?:&amp;[A-Za-z0-9_-]+[ ]+)?)(koonj-[a-z-]+):\$\{KOONJ_VERSION:-latest\}"
+                                               replace="\1${cli.image.namespace}/\2:${dollar}{KOONJ_VERSION:-${deployment.version}}"/>
+                                <replaceregexp file="${compose}" flags="g"
+                                               match="(?m)^[ ]+pull_policy:[ ]+never[ ]*\r?\n"
+                                               replace=""/>
+                                <replaceregexp file="${compose}"
+                                               match="docker compose up -d --build --wait"
+                                               replace="docker compose up -d --wait"/>
+                                <replaceregexp file="${cli.bundle.staging}/.env.example" flags="g"
+                                               match="(?m)^KOONJ_VERSION=.*$"
+                                               replace="KOONJ_VERSION=${deployment.version}"/>
+                                <replaceregexp file="${cli.bundle.staging}/.env.example"
+                                               match="docker compose up -d --build --wait"
+                                               replace="docker compose up -d --wait"/>
+                                <!-- Fail the build if the source compose changed shape and a
+                                     transform no longer applies. -->
+                                <fail message="CLI bundle compose still contains a build: section">
+                                    <condition>
+                                        <resourcecontains resource="${compose}" substring="build:"/>
+                                    </condition>
+                                </fail>
+                                <fail message="CLI bundle compose still contains pull_policy: never">
+                                    <condition>
+                                        <resourcecontains resource="${compose}" substring="pull_policy: never"/>
+                                    </condition>
+                                </fail>
+                                <loadfile property="cli.compose.text" srcFile="${compose}"/>
+                                <fail message="CLI bundle compose references an unpublished local image">
+                                    <condition>
+                                        <matches string="${cli.compose.text}" pattern="image:[ ]+(&amp;[A-Za-z0-9_-]+[ ]+)?koonj-" multiline="true"/>
+                                    </condition>
+                                </fail>
+                            </target>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-assembly-plugin</artifactId>
@@ -55,6 +127,18 @@
                             <finalName>${deployment.name}</finalName>
                             <descriptors>
                                 <descriptor>assembly/assembly.xml</descriptor>
+                            </descriptors>
+                        </configuration>
+                    </execution>
+                    <execution>
+                        <id>package-cli-bundle</id>
+                        <phase>package</phase>
+                        <goals><goal>single</goal></goals>
+                        <configuration>
+                            <finalName>${cli.bundle.name}</finalName>
+                            <appendAssemblyId>false</appendAssemblyId>
+                            <descriptors>
+                                <descriptor>assembly/cli-bundle.xml</descriptor>
                             </descriptors>
                         </configuration>
                     </execution>

@@ -146,6 +146,7 @@ jobs:
           test -s docker/ui/index.html
           test -f docker/ui/Dockerfile
           test -f docker/ui/default.conf.template
+          test -x docker/ui/40-koonj-config.sh
           test -f docker/.env.example
           test -f docker/docker-compose.yml
           test -f docker/docker-compose.otel.yml
@@ -160,6 +161,44 @@ jobs:
           test -f scripts/fuse/run-koonj-fuse.ps1
           test -f docs/guide/DEPLOYMENT-GUIDE.md
           test -f docs/guide/FUSE-GUIDE.md
+
+      - name: Verify CLI Bundle
+        run: |
+          set -euo pipefail
+          mkdir cli-dist
+          tar -xzf koonj-assembly/target/koonj-cli-*.tar.gz -C cli-dist
+          cd cli-dist/koonj-cli-*/
+          test -f docker-compose.yml
+          test -f docker-compose.otel.yml
+          test -f docker-compose.openobserve.yml
+          test -f .env.example
+          test -f keycloak/init-db.sql
+          test -f keycloak/koonj-realm.json
+          test -f keycloak/themes/koonj/login/theme.properties
+          test -f keycloak/themes/koonj/login/resources/img/koonj-mark.svg
+          test -f samba/smb.conf
+          test -x samba/start.sh
+          test -f openobserve-dashboards/koonj-server-logs.dashboard.json
+          test -x setup-host-mount.sh
+          test -x mcp/mcp-bridge.mjs
+          test -x scripts/fuse/run-koonj-fuse.sh
+          test -f scripts/fuse/run-koonj-fuse.ps1
+          # Image-only bundle: no JARs, Dockerfiles, UI assets, or build sections.
+          if find . \( -name '*.jar' -o -name 'Dockerfile*' -o -name 'index.html' -o -name '*.template' \) | grep .; then
+            echo "CLI bundle contains build inputs" >&2; exit 1
+          fi
+          if grep -nE '^[[:space:]]+(build|pull_policy):' docker-compose.yml; then
+            echo "CLI bundle compose must pull published images" >&2; exit 1
+          fi
+          grep -q '^KOONJ_VERSION=[0-9]' .env.example
+          docker compose --env-file .env.example --profile smb -f docker-compose.yml config -q
+          OPENOBSERVE_ROOT_EMAIL=ci@example.com OPENOBSERVE_ROOT_PASSWORD=ci-config-only \
+            OPENOBSERVE_AUTHORIZATION='Basic Y2k=' \
+            docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.otel.yml config -q
+          IMAGES="$(docker compose --env-file .env.example --profile smb -f docker-compose.yml config --images)"
+          if grep -E '(^|/)koonj-' <<<"$IMAGES" | grep -v '^appsthatmatter/koonj-'; then
+            echo "CLI bundle references unpublished Koonj images" >&2; exit 1
+          fi
 
       - name: Test Building Production Docker Images
         run: |

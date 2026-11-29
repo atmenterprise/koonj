@@ -5,6 +5,7 @@
 - [Overview](#overview)
 - [Architecture](#architecture)
 - [Build the Deployment ZIP](#build-the-deployment-zip)
+- [CLI Bundle and Published Images](#cli-bundle-and-published-images)
 - [Prerequisites](#prerequisites)
 - [Option A: Docker Deployment](#option-a-docker-deployment)
 - [Option B: On-Premise Deployment](#option-b-on-premise-deployment)
@@ -103,6 +104,91 @@ optional Samba sidecar configuration. Follow the
 [FUSE & Samba Integration Guide](FUSE-GUIDE.md) to provide SMB access to
 [Windows](FUSE-GUIDE.md#windows-file-explorer), [macOS](FUSE-GUIDE.md#macos-finder), and [Linux](FUSE-GUIDE.md#linux) clients.
 
+The same build also writes `koonj-assembly/target/koonj-cli-<version>.tar.gz`,
+described in [CLI Bundle and Published Images](#cli-bundle-and-published-images).
+
+## CLI Bundle and Published Images
+
+The CLI bundle runs Koonj from the images published to Docker Hub, so it
+contains no JARs, Dockerfiles, or UI assets. Its root matches the `docker/`
+directory of the deployment ZIP:
+
+| Path | Contents |
+| ---- | -------- |
+| `docker-compose.yml` | The Docker stack with each `build:` section replaced by `appsthatmatter/koonj-<name>:${KOONJ_VERSION:-<version>}` |
+| `docker-compose.otel.yml`, `docker-compose.openobserve.yml` | Optional OpenObserve overlays |
+| `.env.example` | Environment template with `KOONJ_VERSION` pinned to the release |
+| `keycloak/` | Realm template, `init-db.sql`, and the login theme |
+| `samba/` | Samba gateway configuration and entrypoint |
+| `openobserve-dashboards/` | OpenObserve dashboards |
+| `setup-host-mount.sh`, `mcp/`, `scripts/fuse/` | Host, MCP, and FUSE helper scripts |
+
+The build derives the bundle's `docker-compose.yml` from
+`deploy/docker/docker-compose.yml`, so change only the source file. The build
+fails if a `build:` section, `pull_policy: never`, or an unpublished
+`koonj-*` image remains. The transfer worker pulls the published server image
+instead of reusing a locally built one. Use `-Dcli.image.namespace=<namespace>`
+to point the bundle at another Docker Hub namespace.
+
+To run the stack from an extracted bundle:
+
+```bash
+cd koonj-cli-<version>
+cp .env.example .env     # set the CHANGE_ME values and KOONJ_PUBLIC_UI_URL
+docker compose pull
+docker compose up -d --wait
+```
+
+### Release assets
+
+Each release tag publishes these assets on the GitHub Release:
+
+- `koonj-cli-<version>.tar.gz`: the CLI bundle
+- `manifest.json`: release metadata for the CLI
+- `SHA256SUMS.txt`: checksums for the deployment ZIP, the bundle, and the manifest
+
+`manifest.json` lists the version, the bundle's URL, size, and SHA-256
+checksum, the minimum Docker Engine and Compose versions, and each Koonj image's
+repository, tag, digest, and platforms. Each digest identifies the multi-arch
+manifest list, so `reference` (`repository:tag@digest`) pins the release on any
+platform. Verify the bundle against `bundle.sha256` before extracting it.
+
+```json
+{
+  "schemaVersion": 1,
+  "version": "1.2.3",
+  "bundle": { "file": "koonj-cli-1.2.3.tar.gz", "url": "...", "rootDirectory": "koonj-cli-1.2.3", "sha256": "..." },
+  "requirements": { "docker": { "minimumVersion": "24.0.0" }, "compose": { "minimumVersion": "2.17.0" } },
+  "images": {
+    "koonj-server": {
+      "repository": "appsthatmatter/koonj-server",
+      "tag": "1.2.3",
+      "digest": "sha256:...",
+      "reference": "appsthatmatter/koonj-server:1.2.3@sha256:...",
+      "platforms": ["linux/amd64", "linux/arm64"]
+    }
+  }
+}
+```
+
+The minimum versions are set in `.github/workflows/cd.yml`. Compose 2.17 is
+required because the `smb` profile uses `depends_on.restart`.
+
+When the repository variable `PUBLISH_CLI_BUNDLE_OCI` is `true`, the release
+also pushes the bundle and manifest to Docker Hub as an OCI artifact:
+
+```bash
+oras pull docker.io/appsthatmatter/koonj-cli-bundle:<version>
+```
+
+### Image platforms
+
+The `koonj-server`, `koonj-notification-worker`, `koonj-ui`, and `koonj-fuse`
+images are published for `linux/amd64` and `linux/arm64`, so they run natively
+on Apple Silicon. The third-party images in the stack also publish both
+platforms, except `quay.io/samba.org/samba-server`, which is amd64 only. That
+image is used only by the Linux `smb` profile.
+
 ## Prerequisites
 
 ### For Docker Deployment
@@ -157,12 +243,14 @@ KOONJ_CORS_ALLOWED_ORIGINS=https://koonj.yourcompany.com
 KOONJ_DATA_MOUNT=/mnt/shared-storage
 ```
 
-Set `keycloakUrl` in `ui/config.js` to the same public URL as
-`KOONJ_KEYCLOAK_EXTERNAL_URL`, without the realm path or a trailing slash.
-For remote browsers, make Keycloak reachable through your reverse proxy or
+Set `KOONJ_KEYCLOAK_EXTERNAL_URL` without the realm path. When `koonj-ui`
+starts, it writes that URL to the console's `config.js`, replacing the value in
+`ui/config.js`, so the published images need no file changes. The container
+fails to start if the URL is not a valid `http` or `https` URL. For remote browsers, make Keycloak reachable through your reverse proxy or
 configure `KOONJ_KEYCLOAK_BIND` for the appropriate host interface.
-Before the first start, follow [Keycloak Setup](#keycloak-setup) to set the
-console URL in the realm template.
+Before the first start, set `KOONJ_PUBLIC_UI_URL` to the console URL. Keycloak
+uses it for the `koonj-ui` client's redirect URIs when it imports the realm. See
+[Keycloak Setup](#keycloak-setup).
 
 ### 3. Start the stack
 
@@ -273,14 +361,19 @@ cp -R /opt/koonj/keycloak/themes/koonj /opt/keycloak/themes/
 cp /opt/koonj/keycloak/koonj-realm.json \
    /opt/keycloak/data/import/
 
-# Start Keycloak with --import-realm
-/opt/keycloak/bin/kc.sh start --import-realm
+# Start Keycloak with --import-realm. The console URL fills in the
+# koonj-ui client's redirect URIs.
+KOONJ_PUBLIC_UI_URL=https://koonj.yourcompany.com \
+  /opt/keycloak/bin/kc.sh start --import-realm
 ```
 
 **Option B — Manual import via Admin Console:**
-1. Open the Keycloak Admin Console
-2. Create a new realm named `koonj`
-3. Import `koonj-realm.json` from the Realm Settings
+1. Replace `${KOONJ_PUBLIC_UI_URL:http://localhost:8080}` in
+   `koonj-realm.json` with the console URL. The Admin Console does not resolve
+   placeholders.
+2. Open the Keycloak Admin Console
+3. Create a new realm named `koonj`
+4. Import `koonj-realm.json` from the Realm Settings
 
 > **Important:** Change the default user passwords in Keycloak after import.
 > The realm template contains development-only credentials.
@@ -1125,13 +1218,22 @@ table before starting the new server.
 
 ## Keycloak Setup
 
-Before importing `keycloak/koonj-realm.json`, update the `koonj-ui`
-client's `redirectUris` and `post.logout.redirect.uris` entries to the
-deployed console URL followed by `/*`. For example, use
-`https://koonj.yourcompany.com/*` for a console at
-`https://koonj.yourcompany.com`. The existing `webOrigins` setting uses the
-origins from the allowed redirects. If the realm is already installed, update
-these client settings in the Keycloak Admin Console.
+The `koonj-ui` client's `redirectUris` and `post.logout.redirect.uris` in
+`keycloak/koonj-realm.json` use the placeholder
+`${KOONJ_PUBLIC_UI_URL:http://localhost:8080}/*`. Keycloak resolves it from its
+environment when it imports the realm at startup with `--import-realm` or
+`kc.sh import`. Set `KOONJ_PUBLIC_UI_URL` to the console URL without a trailing
+slash, for example `https://koonj.yourcompany.com`. Docker Compose passes
+`KOONJ_PUBLIC_UI_URL` from `.env` to Keycloak and defaults it to
+`http://localhost`. Without the variable, Keycloak uses
+`http://localhost:8080`. The existing `webOrigins` setting uses the origins
+from the allowed redirects.
+
+Keycloak skips the import when the realm already exists, so changing
+`KOONJ_PUBLIC_UI_URL` later does not update an installed realm. Update the
+client's **Valid redirect URIs** and **Valid post logout redirect URIs** in the
+Keycloak Admin Console instead. Tools that install from the realm template, such
+as a CLI, can set `KOONJ_PUBLIC_UI_URL` and do not need to rewrite the file.
 
 New realms use the Koonj login theme from the realm template. For an existing
 realm, deploy the theme files, restart Keycloak, then select **Koonj realm →
