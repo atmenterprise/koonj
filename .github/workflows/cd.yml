@@ -286,16 +286,14 @@ jobs:
           sha256sum koonj-*-koonj-deployment.zip koonj-cli-*.tar.gz manifest.json > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      # Optional: also publish the bundle as an OCI artifact, e.g.
-      #   oras pull docker.io/appsthatmatter/koonj-cli-bundle:1.2.3
-      # Enable with the repository variable PUBLISH_CLI_BUNDLE_OCI=true. The Docker Hub
-      # token must be able to push to <namespace>/koonj-cli-bundle.
+      # Also publish the bundle as an OCI artifact on Docker Hub. The koonj CLI falls back
+      # to it when GitHub Releases cannot be reached:
+      #   oras pull docker.io/appsthatmatter/koonj-cli:1.2.3
+      # The Docker Hub token must be able to push to <namespace>/koonj-cli.
       - name: Set up ORAS
-        if: vars.PUBLISH_CLI_BUNDLE_OCI == 'true'
         uses: oras-project/setup-oras@v1
 
       - name: Publish CLI Bundle OCI Artifact
-        if: vars.PUBLISH_CLI_BUNDLE_OCI == 'true'
         working-directory: koonj-assembly/target
         env:
           VERSION: ${{ steps.meta.outputs.version }}
@@ -304,7 +302,7 @@ jobs:
         run: |
           set -euo pipefail
           # oras reuses the Docker Hub login written by docker/login-action.
-          REF="docker.io/${DH_NS}/koonj-cli-bundle"
+          REF="docker.io/${DH_NS}/koonj-cli"
           oras push "${REF}:${VERSION}" \
             --artifact-type application/vnd.appsthatmatter.koonj.cli-bundle.v1 \
             --annotation "org.opencontainers.image.version=${VERSION}" \

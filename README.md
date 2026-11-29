@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License: Apache 2.0" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--2.0--only-blue.svg" alt="License: GPL-2.0-only" /></a>
   <img src="https://img.shields.io/badge/Java-21-orange.svg" alt="Java 21" />
   <img src="https://img.shields.io/badge/Spring%20Boot-3.5-brightgreen.svg" alt="Spring Boot 3.5" />
   <img src="https://img.shields.io/badge/React-19-61DAFB.svg" alt="React 19" />
@@ -91,4 +91,4 @@ Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) for gu
 
 Copyright © 2026 [Apps That Matter](https://www.appsthatmatter.uk).
 
-Licensed under the **Apache License, Version 2.0**. See [LICENSE](LICENSE) for the full license text.
+Licensed under the **GNU General Public License version 2 only**. See [LICENSE](LICENSE) for the full license text.

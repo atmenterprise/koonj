@@ -1,7 +1,7 @@
 # Koonj UI
 
 <p>
-  <a href="../LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License: Apache 2.0" /></a>
+  <a href="../LICENSE"><img src="https://img.shields.io/badge/License-GPL--2.0--only-blue.svg" alt="License: GPL-2.0-only" /></a>
   <img src="https://img.shields.io/badge/React-19-61DAFB.svg" alt="React 19" />
   <img src="https://img.shields.io/badge/TypeScript-5.9-3178C6.svg" alt="TypeScript 5.9" />
   <img src="https://img.shields.io/badge/Vite-7-646CFF.svg" alt="Vite 7" />
@@ -90,4 +90,4 @@ The dashboard totals, folder tree, and job history use the paginated API, and Ex
 
 Copyright © 2026 [Apps That Matter](https://www.appsthatmatter.uk).
 
-Licensed under the **Apache License, Version 2.0**. See [LICENSE](../LICENSE) for the full license text.
+Licensed under the **GNU General Public License version 2 only**. See [LICENSE](../LICENSE) for the full license text.

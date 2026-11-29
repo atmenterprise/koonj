@@ -150,4 +150,4 @@ If you are a maintainer and need to cut a release immediately (e.g. a critical s
 
 ## License
 
-By contributing to Koonj, you agree that your contributions will be licensed under the [Apache License, Version 2.0](LICENSE), copyright [Apps That Matter](https://www.appsthatmatter.uk).
+By contributing to Koonj, you agree that your contributions will be licensed under the [GNU General Public License version 2 only](LICENSE), copyright [Apps That Matter](https://www.appsthatmatter.uk).
