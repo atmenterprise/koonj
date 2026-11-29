@@ -20,15 +20,22 @@ RUN rm -f /etc/nginx/conf.d/default.conf
 # ── Nginx configuration template ────────────────────────────────────────────
 COPY default.conf.template /etc/nginx/templates/default.conf.template
 
+# ── Runtime config.js (Keycloak URL from KOONJ_KEYCLOAK_URL) ────────────────
+COPY 40-koonj-config.sh /docker-entrypoint.d/40-koonj-config.sh
+RUN chmod 0755 /docker-entrypoint.d/40-koonj-config.sh
+
 # ── Static assets ───────────────────────────────────────────────────────────
 COPY --chown=nginx:nginx . /usr/share/nginx/html/
 # Remove non-web files that were copied alongside assets
-RUN rm -f /usr/share/nginx/html/Dockerfile.ui \
-          /usr/share/nginx/html/default.conf.template 2>/dev/null || true
+RUN rm -f /usr/share/nginx/html/Dockerfile \
+          /usr/share/nginx/html/default.conf.template \
+          /usr/share/nginx/html/40-koonj-config.sh
 
 # ── Environment defaults (overridable at runtime) ───────────────────────────
 # KOONJ_API_UPSTREAM: the Docker Compose service name or external host
 ENV KOONJ_API_UPSTREAM="koonj-server:8080"
+# KOONJ_KEYCLOAK_URL: public Keycloak URL written to config.js at startup
+ENV KOONJ_KEYCLOAK_URL=""
 
 EXPOSE 80
 

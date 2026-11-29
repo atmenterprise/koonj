@@ -115,6 +115,14 @@
             <lineEnding>unix</lineEnding>
         </file>
 
+        <!-- Startup script that writes koonj-ui's config.js -->
+        <file>
+            <source>../deploy/docker/koonj-ui/40-koonj-config.sh</source>
+            <outputDirectory>docker/ui</outputDirectory>
+            <fileMode>0755</fileMode>
+            <lineEnding>unix</lineEnding>
+        </file>
+
         <!-- Nginx reverse-proxy template for koonj-ui -->
         <file>
             <source>../deploy/docker/nginx/default.conf.template</source>

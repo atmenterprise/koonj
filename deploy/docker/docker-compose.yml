@@ -67,6 +67,8 @@ services:
       KC_HTTP_ENABLED: "true"
       KC_HEALTH_ENABLED: "true"
       KC_METRICS_ENABLED: "false"
+      # Resolves ${KOONJ_PUBLIC_UI_URL} in the koonj-ui client's redirect URIs on first import.
+      KOONJ_PUBLIC_UI_URL: ${KOONJ_PUBLIC_UI_URL:-http://localhost}
     ports:
       - "${KOONJ_KEYCLOAK_BIND:-127.0.0.1}:${KOONJ_KEYCLOAK_PORT:-8180}:8080"
     volumes:
@@ -274,6 +276,7 @@ services:
         condition: service_healthy
     environment:
       KOONJ_API_UPSTREAM: "koonj-server:8080"
+      KOONJ_KEYCLOAK_URL: ${KOONJ_KEYCLOAK_EXTERNAL_URL:?Set KOONJ_KEYCLOAK_EXTERNAL_URL in .env}
     ports:
       - "${KOONJ_UI_BIND:-0.0.0.0}:${KOONJ_UI_PORT:-80}:80"
     healthcheck:

@@ -6,6 +6,8 @@
 #
 # Environment variables used:
 #   KOONJ_API_UPSTREAM  — backend server address (default: koonj-server:8080)
+#
+# config.js is written at startup by /docker-entrypoint.d/40-koonj-config.sh.
 # =============================================================================
 
 upstream koonj_api {
@@ -94,6 +96,12 @@ server {
     location /assets/ {
         expires 1y;
         add_header Cache-Control "public, immutable";
+        try_files $uri =404;
+    }
+
+    # ── Runtime config (rewritten at container start, so never cache it) ────
+    location = /config.js {
+        expires epoch;
         try_files $uri =404;
     }
 

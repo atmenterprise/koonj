@@ -1,0 +1,139 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  CLI bundle: the files needed to run Koonj from published Docker Hub images.
+  No JARs, Dockerfiles, or UI assets. The compose file and .env.example come
+  from ${cli.bundle.staging}, where koonj-assembly/pom.xml rewrites build:
+  sections into image: references pinned to this release.
+
+  The bundle root matches the docker/ directory of the deployment ZIP, so the
+  compose files' relative paths (./keycloak, ./samba, ./data) are unchanged.
+-->
+<assembly xmlns="http://maven.apache.org/ASSEMBLY/2.2.0"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://maven.apache.org/ASSEMBLY/2.2.0 https://maven.apache.org/xsd/assembly-2.2.0.xsd">
+    <id>cli-bundle</id>
+    <formats>
+        <format>tar.gz</format>
+    </formats>
+    <includeBaseDirectory>true</includeBaseDirectory>
+    <baseDirectory>${cli.bundle.name}</baseDirectory>
+
+    <fileSets>
+        <!-- Image-only compose file and version-pinned environment template -->
+        <fileSet>
+            <directory>${cli.bundle.staging}</directory>
+            <outputDirectory>.</outputDirectory>
+            <includes>
+                <include>docker-compose.yml</include>
+                <include>.env.example</include>
+            </includes>
+            <fileMode>0644</fileMode>
+            <lineEnding>unix</lineEnding>
+        </fileSet>
+
+        <!-- Overlays: no build: sections, used as-is -->
+        <fileSet>
+            <directory>../deploy/docker</directory>
+            <outputDirectory>.</outputDirectory>
+            <includes>
+                <include>docker-compose.otel.yml</include>
+                <include>docker-compose.openobserve.yml</include>
+            </includes>
+            <fileMode>0644</fileMode>
+            <lineEnding>unix</lineEnding>
+            <useDefaultExcludes>true</useDefaultExcludes>
+        </fileSet>
+
+        <!-- Keycloak realm, DB init, and login theme -->
+        <fileSet>
+            <directory>../deploy/keycloak</directory>
+            <outputDirectory>keycloak</outputDirectory>
+            <includes>
+                <include>init-db.sql</include>
+                <include>koonj-realm.json</include>
+                <include>themes/**</include>
+            </includes>
+            <excludes>
+                <exclude>**/.DS_Store</exclude>
+            </excludes>
+            <fileMode>0644</fileMode>
+            <useDefaultExcludes>true</useDefaultExcludes>
+        </fileSet>
+
+        <!-- Samba gateway configuration & entrypoint -->
+        <fileSet>
+            <directory>../deploy/samba</directory>
+            <outputDirectory>samba</outputDirectory>
+            <includes>
+                <include>smb.conf</include>
+            </includes>
+            <fileMode>0644</fileMode>
+            <lineEnding>unix</lineEnding>
+        </fileSet>
+        <fileSet>
+            <directory>../deploy/samba</directory>
+            <outputDirectory>samba</outputDirectory>
+            <includes>
+                <include>start.sh</include>
+            </includes>
+            <fileMode>0755</fileMode>
+            <lineEnding>unix</lineEnding>
+        </fileSet>
+
+        <!-- OpenObserve dashboards -->
+        <fileSet>
+            <directory>../deploy/openobserve-dashboards</directory>
+            <outputDirectory>openobserve-dashboards</outputDirectory>
+            <includes>
+                <include>*.dashboard.json</include>
+            </includes>
+            <fileMode>0644</fileMode>
+            <lineEnding>unix</lineEnding>
+        </fileSet>
+    </fileSets>
+
+    <files>
+        <!-- Host & client helper scripts -->
+        <file>
+            <source>../deploy/scripts/fuse/setup-host-mount.sh</source>
+            <outputDirectory>.</outputDirectory>
+            <fileMode>0755</fileMode>
+            <lineEnding>unix</lineEnding>
+        </file>
+        <file>
+            <source>../deploy/scripts/fuse/run-koonj-fuse.sh</source>
+            <outputDirectory>scripts/fuse</outputDirectory>
+            <fileMode>0755</fileMode>
+            <lineEnding>unix</lineEnding>
+        </file>
+        <file>
+            <source>../deploy/scripts/fuse/run-koonj-fuse.ps1</source>
+            <outputDirectory>scripts/fuse</outputDirectory>
+            <fileMode>0644</fileMode>
+            <lineEnding>dos</lineEnding>
+        </file>
+        <file>
+            <source>../deploy/scripts/mcp/mcp-bridge.mjs</source>
+            <outputDirectory>mcp</outputDirectory>
+            <fileMode>0755</fileMode>
+            <lineEnding>unix</lineEnding>
+        </file>
+
+        <!-- Keycloak login theme images (theme files, not console assets) -->
+        <file>
+            <source>../koonj-ui/public/img/atm-banner-16x9-clean.jpg</source>
+            <outputDirectory>keycloak/themes/koonj/login/resources/img</outputDirectory>
+            <fileMode>0644</fileMode>
+        </file>
+        <file>
+            <source>../koonj-ui/public/img/koonj-mark.svg</source>
+            <outputDirectory>keycloak/themes/koonj/login/resources/img</outputDirectory>
+            <fileMode>0644</fileMode>
+        </file>
+        <file>
+            <source>../koonj-ui/public/favicon.ico</source>
+            <outputDirectory>keycloak/themes/koonj/login/resources/img</outputDirectory>
+            <fileMode>0644</fileMode>
+        </file>
+    </files>
+</assembly>
