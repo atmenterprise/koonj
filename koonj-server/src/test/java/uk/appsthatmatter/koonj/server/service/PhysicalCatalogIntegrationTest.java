@@ -828,6 +828,32 @@ class PhysicalCatalogIntegrationTest {
     }
 
     @Test
+    void reportsTheWholeSelectionAsTheTotalWhileTheTransferRuns() throws Exception {
+        // More files than one discovery batch, spread over nested folders, plus a separately selected file.
+        Files.createDirectories(root.resolve("bulk/nested/deeper"));
+        for (int i = 0; i < 70; i++) {
+            String folder = i % 3 == 0 ? "bulk/" : i % 3 == 1 ? "bulk/nested/" : "bulk/nested/deeper/";
+            Files.writeString(root.resolve(folder + "file-" + i + ".txt"), "content " + i);
+        }
+        Files.writeString(root.resolve("single.txt"), "single");
+        var gate = s3.blockRead(StoragePaths.ARCHIVE_STAGING_PREFIX);
+        var job = transfers.submit(ARCHIVE, new TransferRequest(source.getId(), bucket.getId(),
+                List.of("bulk/", "single.txt"), null, null, ArchiveMode.COPY, false));
+        try {
+            gate.awaitRead();
+            JobResponse running = jobs.get(job.id());
+            assertThat(running.completedAt()).isNull();
+            assertThat(running.totalFiles()).isEqualTo(71);
+        } finally {
+            gate.release.countDown();
+        }
+        var finished = finished(job);
+        assertThat(finished.status()).as(finished.details()).isEqualTo(COMPLETED);
+        assertThat(finished.totalFiles()).isEqualTo(71);
+        assertThat(finished.processedFiles()).isEqualTo(71);
+    }
+
+    @Test
     void restartsAStoppedPurgeWithoutReprocessingVerifiedFiles() throws Exception {
         Path first = Files.writeString(root.resolve("first.txt"), "first");
         Path second = Files.writeString(root.resolve("second.txt"), "second");

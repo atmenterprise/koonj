@@ -303,53 +303,80 @@ public class FileTransferService {
             }
         }
 
-        jobs.initializeTransferTotals(job);
-        try (var batch = new TransferBatch(jobs, job, maxParallelFiles, inFlightBytes, handled)) {
-            Consumer<ScannedFileInfo> enqueue = file -> {
-                String key = file.relativePath();
-                String target = restorePaths.getOrDefault(key, key);
-                requireFootprint(footprint, key, target);
-                batch.add(key, file.sizeBytes(),
-                        () -> move(job, endpoints, file, target, plan.storageClass(), restoreKeys.get(target), false));
-            };
-            for (String folder : mountedFolders) {
-                boolean matched = visitRecallLinks(job, endpoints, folder, false, (link, key) -> {
-                    if (selectedFiles.containsKey(key) || unavailable.containsKey(key)
-                            || coveredByFolder(folders.keySet(), key)) return;
-                    String target = link.getRelativePath();
-                    requireFootprint(footprint, key, target);
-                    if (!key.equals(target) && !target.equals(restorePaths.get(key))) {
-                        throw new IllegalStateException("Recall alias changed after planning. Submit the recall again.");
-                    }
-                    var hint = new ScannedFileInfo(key, link.getSizeBytes(), null, null);
-                    batch.add(key, hint.sizeBytes(), () -> move(job, endpoints, hint, target, plan.storageClass(), null, true));
-                });
-                if (!matched && !handled.hasTargetFolder(folder)) {
-                    batch.selectionFailed(folder, "No archived links found for the selected S3 connection");
-                }
-            }
-            unavailable.forEach(batch::selectionFailed);
-            selectedFiles.values().forEach(enqueue);
-            for (String folder : folders.keySet()) {
-                String prefix = folder.isEmpty() ? folder : folder.substring(0, folder.length() - 1);
-                if (!folder.isEmpty() && coveredByFolder(folders.keySet(), prefix)) continue;
-                boolean[] matched = {false};
-                try {
-                    endpoints.reader().visitFolderFiles(endpoints.source(), folder, file -> {
-                        jobs.checkpoint(job);
-                        String key = file.relativePath();
-                        if (file.entryType() != EntryType.FILE || !key.startsWith(folder)) return;
-                        matched[0] = true;
-                        if (!selectedFiles.containsKey(key)) enqueue.accept(file);
-                    });
-                    if (!matched[0] && !handled.hasSourceFolder(folder)) {
-                        batch.selectionFailed(folders.get(folder), "No regular files found");
-                    }
-                } catch (IOException | software.amazon.awssdk.core.exception.SdkException failure) {
-                    batch.selectionFailed(folders.get(folder), StorageErrors.describe(failure));
-                }
-            }
+        var selection = new Selection(job, endpoints, plan, footprint, restorePaths, restoreKeys, mountedFolders,
+                unavailable, folders, selectedFiles, handled);
+        // Count the whole user selection before transferring so progress shows the real total from the start.
+        jobs.discoveringTransferItems(job);
+        var count = new TransferCount(handled);
+        enumerate(selection, count);
+        count.flush();
+        jobs.initializeTransferTotals(job, count.files(), count.bytes());
+        try (var batch = new TransferBatch(jobs, job, maxParallelFiles, inFlightBytes, handled, count.files(), count.bytes())) {
+            enumerate(selection, batch);
             batch.submitDiscovered();
+            batch.reconcilePlan();
+        }
+    }
+
+    private record Selection(TransferJob job, Endpoints endpoints, TransferPlan plan, TransferReservations.Footprint footprint,
+                             Map<String, String> restorePaths, Map<String, String> restoreKeys, List<String> mountedFolders,
+                             Map<String, String> unavailable, Map<String, String> folders,
+                             Map<String, ScannedFileInfo> selectedFiles, JobService.HandledPaths handled) {}
+
+    /** Visits every transfer item and failed selection of the job, in the same order for counting and transferring. */
+    private void enumerate(Selection selection, TransferSink sink) {
+        TransferJob job = selection.job();
+        Endpoints endpoints = selection.endpoints();
+        TransferPlan plan = selection.plan();
+        var footprint = selection.footprint();
+        var restorePaths = selection.restorePaths();
+        var unavailable = selection.unavailable();
+        var folders = selection.folders();
+        var selectedFiles = selection.selectedFiles();
+        var handled = selection.handled();
+        Consumer<ScannedFileInfo> enqueue = file -> {
+            String key = file.relativePath();
+            String target = restorePaths.getOrDefault(key, key);
+            requireFootprint(footprint, key, target);
+            sink.add(key, file.sizeBytes(),
+                    () -> move(job, endpoints, file, target, plan.storageClass(), selection.restoreKeys().get(target), false));
+        };
+        for (String folder : selection.mountedFolders()) {
+            boolean matched = visitRecallLinks(job, endpoints, folder, false, (link, key) -> {
+                if (selectedFiles.containsKey(key) || unavailable.containsKey(key)
+                        || coveredByFolder(folders.keySet(), key)) return;
+                String target = link.getRelativePath();
+                requireFootprint(footprint, key, target);
+                if (!key.equals(target) && !target.equals(restorePaths.get(key))) {
+                    throw new IllegalStateException("Recall alias changed after planning. Submit the recall again.");
+                }
+                var hint = new ScannedFileInfo(key, link.getSizeBytes(), null, null);
+                sink.add(key, hint.sizeBytes(), () -> move(job, endpoints, hint, target, plan.storageClass(), null, true));
+            });
+            if (!matched && !handled.hasTargetFolder(folder)) {
+                sink.selectionFailed(folder, "No archived links found for the selected S3 connection");
+            }
+        }
+        unavailable.forEach(sink::selectionFailed);
+        selectedFiles.values().forEach(enqueue);
+        for (String folder : folders.keySet()) {
+            String prefix = folder.isEmpty() ? folder : folder.substring(0, folder.length() - 1);
+            if (!folder.isEmpty() && coveredByFolder(folders.keySet(), prefix)) continue;
+            boolean[] matched = {false};
+            try {
+                endpoints.reader().visitFolderFiles(endpoints.source(), folder, file -> {
+                    jobs.checkpoint(job);
+                    String key = file.relativePath();
+                    if (file.entryType() != EntryType.FILE || !key.startsWith(folder)) return;
+                    matched[0] = true;
+                    if (!selectedFiles.containsKey(key)) enqueue.accept(file);
+                });
+                if (!matched[0] && !handled.hasSourceFolder(folder)) {
+                    sink.selectionFailed(folders.get(folder), "No regular files found");
+                }
+            } catch (IOException | software.amazon.awssdk.core.exception.SdkException failure) {
+                sink.selectionFailed(folders.get(folder), StorageErrors.describe(failure));
+            }
         }
     }
 
