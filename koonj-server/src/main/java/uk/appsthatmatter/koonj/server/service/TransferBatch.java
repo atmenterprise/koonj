@@ -13,7 +13,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /** One producer enumerates storage while a bounded window of file transfers runs concurrently. */
-final class TransferBatch implements AutoCloseable {
+final class TransferBatch implements AutoCloseable, TransferSink {
     private static final int DISCOVERY_BATCH = 64;
     private static final int PROGRESS_BATCH = 16;
     private static final long MIN_FILE_WEIGHT = 1024L * 1024;
@@ -33,24 +33,32 @@ final class TransferBatch implements AutoCloseable {
     private String firstFailureReason;
     private long transferred;
     private long byteAdjustment;
+    private int plannedFiles;
+    private long plannedBytes;
 
-    TransferBatch(JobService jobs, TransferJob job, int maxFiles, long byteBudget, JobService.HandledPaths handled) {
+    /** The planned counts come from counting the selection first, so totals only change when storage changes meanwhile. */
+    TransferBatch(JobService jobs, TransferJob job, int maxFiles, long byteBudget, JobService.HandledPaths handled,
+                  int plannedFiles, long plannedBytes) {
         this.jobs = jobs;
+        this.plannedFiles = plannedFiles;
+        this.plannedBytes = plannedBytes;
         this.job = job;
         this.handled = handled;
         this.maxFiles = maxFiles;
         this.byteBudget = byteBudget;
     }
 
-    void add(String path, long size, Transfer transfer) {
+    @Override
+    public void add(String path, long size, Transfer transfer) {
         jobs.checkpoint(job);
         discovered.add(new Work(path, size, transfer));
         if (discovered.size() == DISCOVERY_BATCH) submitDiscovered();
     }
 
-    void selectionFailed(String path, String reason) {
+    @Override
+    public void selectionFailed(String path, String reason) {
         jobs.checkpoint(job);
-        jobs.planTransferBatch(job, 1, 0);
+        plan(1, 0);
         jobs.selectionFailed(job, path, reason);
     }
 
@@ -59,7 +67,7 @@ final class TransferBatch implements AutoCloseable {
         var completedPaths = handled.sourcePaths(discovered.stream().map(Work::path).toList());
         discovered.removeIf(file -> completedPaths.contains(file.path()));
         if (discovered.isEmpty()) return;
-        jobs.planTransferBatch(job, discovered.size(), discovered.stream().mapToLong(Work::size).sum());
+        plan(discovered.size(), discovered.stream().mapToLong(Work::size).sum());
         for (var file : discovered) {
             jobs.checkpoint(job);
             if (jobs.hasWaitingInteractiveJob()) {
@@ -85,6 +93,22 @@ final class TransferBatch implements AutoCloseable {
             activeBytes += weight;
         }
         discovered.clear();
+    }
+
+    /** Uses the counted totals first and only grows them for items that appeared after counting. */
+    private void plan(int files, long bytes) {
+        int extraFiles = Math.max(0, files - plannedFiles);
+        long extraBytes = Math.max(0, bytes - plannedBytes);
+        plannedFiles = Math.max(0, plannedFiles - files);
+        plannedBytes = Math.max(0, plannedBytes - bytes);
+        if (extraFiles > 0 || extraBytes > 0) jobs.planTransferBatch(job, extraFiles, extraBytes);
+    }
+
+    /** Removes counted items that disappeared from storage before the transfer reached them. */
+    void reconcilePlan() {
+        if (plannedFiles > 0 || plannedBytes > 0) jobs.planTransferBatch(job, -plannedFiles, -plannedBytes);
+        plannedFiles = 0;
+        plannedBytes = 0;
     }
 
     private void reap() {

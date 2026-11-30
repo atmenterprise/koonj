@@ -324,9 +324,14 @@ public class JobService {
             this.failedSelections = failedSelections;
         }
 
-        Set<String> sourcePaths(List<String> paths) {
+        /** Looks up handled paths without recording restarted items as skipped. */
+        Set<String> previouslyHandled(List<String> paths) {
             if (history.isEmpty() || paths.isEmpty()) return Set.of();
-            var handled = new HashSet<>(movements.handledSourcePaths(job.getSourceConnectionId(), paths, history, job.getId()));
+            return new HashSet<>(movements.handledSourcePaths(job.getSourceConnectionId(), paths, history, job.getId()));
+        }
+
+        Set<String> sourcePaths(List<String> paths) {
+            var handled = previouslyHandled(paths);
             if (job.getRestartedFrom() != null && !handled.isEmpty()) {
                 int alreadyCounted = history.contains(job.getId())
                         ? new HashSet<>(movements.handledSourcePaths(job.getSourceConnectionId(), handled, Set.of(job.getId()), job.getId())).size()
@@ -604,11 +609,17 @@ public class JobService {
         if (count > 0) update(job, current -> current.setSkippedFiles(current.getSkippedFiles() + count));
     }
 
-    void initializeTransferTotals(TransferJob job) {
+    void discoveringTransferItems(TransferJob job) {
+        update(job, current -> log(job.getId(), Instant.now(), Level.INFO, null, "Counting selected files"));
+    }
+
+    /** Sets the totals to the items already processed plus every remaining item of the user's selection. */
+    void initializeTransferTotals(TransferJob job, int remainingFiles, long remainingBytes) {
         update(job, current -> {
-            current.setTotalFiles(current.getProcessedFiles());
-            current.setTotalBytes(current.getTransferredBytes());
-            log(job.getId(), Instant.now(), Level.INFO, null, "Discovering files in batches");
+            current.setTotalFiles(current.getProcessedFiles() + remainingFiles);
+            current.setTotalBytes(current.getTransferredBytes() + remainingBytes);
+            log(job.getId(), Instant.now(), Level.INFO, null,
+                    "Discovered " + remainingFiles + " transfer items (" + remainingBytes + " bytes) to process");
         });
     }
 
