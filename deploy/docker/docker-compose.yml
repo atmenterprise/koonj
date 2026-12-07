@@ -277,6 +277,7 @@ services:
     environment:
       KOONJ_API_UPSTREAM: "koonj-server:8080"
       KOONJ_KEYCLOAK_URL: ${KOONJ_KEYCLOAK_EXTERNAL_URL:?Set KOONJ_KEYCLOAK_EXTERNAL_URL in .env}
+      KOONJ_IDENTITY_PROVIDERS: ${KOONJ_IDENTITY_PROVIDERS:-}
     ports:
       - "${KOONJ_UI_BIND:-0.0.0.0}:${KOONJ_UI_PORT:-80}:80"
     healthcheck:

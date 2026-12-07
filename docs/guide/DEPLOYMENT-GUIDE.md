@@ -251,6 +251,10 @@ configure `KOONJ_KEYCLOAK_BIND` for the appropriate host interface.
 Before the first start, set `KOONJ_PUBLIC_UI_URL` to the console URL. Keycloak
 uses it for the `koonj-ui` client's redirect URIs when it imports the realm. See
 [Keycloak Setup](#keycloak-setup).
+`KOONJ_IDENTITY_PROVIDERS` (empty by default) lists the Keycloak identity
+providers offered as sign-in shortcuts on the welcome page. Leave it empty
+unless you have enabled Google or GitHub in Keycloak. See
+[Google and GitHub sign-in and registration](#google-and-github-sign-in-and-registration).
 
 ### 3. Start the stack
 
@@ -1268,6 +1272,16 @@ realm settings in PostgreSQL, so configure the providers in that existing realm.
    `user:email` for GitHub so Keycloak can retrieve a private primary email
    address. Leave **Trust email** off and use the default **First Broker Login**
    flow. Keep **Hide on login page** off.
+
+4. Tell the Koonj console which providers to offer. Koonj cannot read the realm's
+   provider list from the browser, so the **Continue with Google** and
+   **Continue with GitHub** buttons stay hidden until you list the enabled aliases
+   in `KOONJ_IDENTITY_PROVIDERS` in `deploy/docker/.env`, for example
+   `KOONJ_IDENTITY_PROVIDERS=google,github`, then recreate the UI container with
+   `docker compose up -d koonj-ui`. For `npm run dev`, set
+   `VITE_KEYCLOAK_IDENTITY_PROVIDERS` in `koonj-ui/.env` instead. Only list
+   providers that are enabled in Keycloak; a listed but disabled provider opens
+   the regular Keycloak sign-in form.
 
 Open Koonj in a private browser window and use **Continue with Google** or
 **Continue with GitHub** below **Sign In** and **Create Account**. The shortcuts

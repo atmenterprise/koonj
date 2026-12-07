@@ -89,8 +89,9 @@ export function JobDetails({ job, id, actor }: { job: TransferJobDTO; id: string
   const [view, setView] = useState<typeof views[number]>(() =>
     job.status === 'FAILED' || job.status === 'PARTIAL_FAILURE' ? 'Failures' : 'Overview')
   return <div className="execution-detail" id={id}>
-    <div className="filters" role="group" aria-label="Job details">{views.map(value =>
-      <button key={value} type="button" aria-pressed={view === value} onClick={() => setView(value)}>{value}</button>)}
+    <div className="inspector-tabs" role="group" aria-label="Job details">{views.map(value =>
+      <button key={value} type="button" aria-pressed={view === value} onClick={() => setView(value)}
+        className="text-[13px] font-medium text-muted-foreground aria-pressed:text-foreground aria-pressed:shadow-[inset_0_-2px_0_var(--ink)]">{value}</button>)}
     </div>
     {view === 'Overview' && <section className="activity-detail-section" aria-label="Job overview">
       <dl className="activity-job-facts">

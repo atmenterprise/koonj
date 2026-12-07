@@ -4,6 +4,7 @@ import { permissionService, type Permission, type PermissionMatrix } from '../..
 import type { KoonjRole } from '../../auth/keycloak'
 import { ApiPageState } from '../../shared/ui/ApiPageState'
 import { Button } from '../../shared/ui/primitives'
+import { Card } from '../../shared/ui/layout'
 
 const matrixKey = ['permissions', 'matrix'] as const
 const roleNames: Record<KoonjRole, string> = { KOONJ_ADMIN: 'Administrator', KOONJ_OPERATOR: 'Operator', KOONJ_VIEWER: 'Viewer' }
@@ -43,20 +44,37 @@ export function RolePermissionSettings() {
     })
   }
 
-  return <section className="panel admin-group" aria-labelledby="role-permissions-title">
-    <div className="panel-heading"><div>
-      <h2 id="role-permissions-title">Role permissions</h2>
-      <p>Changes apply across projects. Users with multiple roles receive the permissions granted by any of those roles.</p>
-    </div></div>
-    <div className="permission-table-scroll" role="region" aria-label="Role permission matrix" tabIndex={0}>
-      <table className="permission-table">
+  const pending = roles.filter(role => drafts[role.role])
+  return <Card title="Role permissions" flush
+    description="Users with several roles receive every permission granted by any of them. Administrator access is fixed."
+    footer={<>
+      <span role="status" className={save.error ? 'text-error' : savedRole && !pending.length ? 'text-positive' : undefined}>
+        {save.error ? save.error.message : pending.length ? `Unsaved changes for ${pending.map(role => roleNames[role.role]).join(' and ')}.`
+          : savedRole ? `${roleNames[savedRole]} permissions saved.` : 'Tick a box to grant a permission to that role.'}
+      </span>
+      <div className="flex flex-wrap gap-2">
+        {pending.length > 0 && <Button disabled={save.isPending} onClick={() => { setDrafts({}); save.reset() }}>Discard</Button>}
+        {roles.filter(role => role.editable).map(role => <Button key={role.role} variant={drafts[role.role] ? 'primary' : ''}
+          disabled={!drafts[role.role] || save.isPending} onClick={() => {
+            const grants = drafts[role.role]
+            if (grants) save.mutate({ role: role.role, grants })
+          }}>Save {roleNames[role.role]}</Button>)}
+      </div>
+    </>}>
+    <div className="overflow-x-auto" role="region" aria-label="Role permission matrix" tabIndex={0}>
+      <table className="data-table min-w-[620px]">
         <thead><tr><th scope="col">Permission</th>{roles.map(role =>
-          <th key={role.role} scope="col">{roleNames[role.role]}{!role.editable && <small>Fixed access</small>}</th>)}</tr></thead>
+          <th key={role.role} scope="col" className="w-[130px] text-center!">
+            <span className="inline-flex items-center gap-1.5">{roleNames[role.role]}
+              {drafts[role.role] && <span className="size-1.5 rounded-full bg-tone-yellow-fg" title="Unsaved changes" />}</span>
+            {!role.editable && <small className="block text-[11px] font-normal">Fixed access</small>}</th>)}</tr></thead>
         <tbody>{permissions.map(permission => <tr key={permission.id}>
-          <th scope="row">{permission.label}<small>{permission.description}</small></th>
+          <th scope="row"><span className="block font-medium">{permission.label}</span>
+            <small className="block text-xs font-normal text-muted-foreground">{permission.description}</small></th>
           {roles.map(role => {
             const checked = drafts[role.role]?.has(permission.id) ?? role.permissions.includes(permission.id)
-            return <td key={role.role}>
+            const changed = checked !== role.permissions.includes(permission.id)
+            return <td key={role.role} className={changed ? 'bg-tone-yellow-bg/50 text-center' : 'text-center'}>
               <input type="checkbox" checked={checked}
                 aria-label={`${roleNames[role.role]} can ${permission.label.toLowerCase()}`}
                 disabled={!role.editable || permission.id === 'PERMISSIONS_MANAGE' || save.isPending}
@@ -64,18 +82,7 @@ export function RolePermissionSettings() {
             </td>
           })}
         </tr>)}</tbody>
-        <tfoot><tr><td />
-          {roles.map(role => <td key={role.role}>
-            {role.editable && <Button disabled={!drafts[role.role] || save.isPending}
-              onClick={() => {
-                const grants = drafts[role.role]
-                if (grants) save.mutate({ role: role.role, grants })
-              }}>Save {roleNames[role.role]}</Button>}
-          </td>)}
-        </tr></tfoot>
       </table>
     </div>
-    {save.error && <p className="ops-error permission-feedback" role="alert">{save.error.message}</p>}
-    {savedRole && <p className="permission-feedback" role="status">{roleNames[savedRole]} permissions saved.</p>}
-  </section>
+  </Card>
 }

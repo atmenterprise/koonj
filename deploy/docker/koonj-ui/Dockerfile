@@ -20,7 +20,7 @@ RUN rm -f /etc/nginx/conf.d/default.conf
 # ── Nginx configuration template ────────────────────────────────────────────
 COPY default.conf.template /etc/nginx/templates/default.conf.template
 
-# ── Runtime config.js (Keycloak URL from KOONJ_KEYCLOAK_URL) ────────────────
+# ── Runtime config.js (KOONJ_KEYCLOAK_URL, KOONJ_IDENTITY_PROVIDERS) ────────
 COPY 40-koonj-config.sh /docker-entrypoint.d/40-koonj-config.sh
 RUN chmod 0755 /docker-entrypoint.d/40-koonj-config.sh
 
@@ -36,6 +36,8 @@ RUN rm -f /usr/share/nginx/html/Dockerfile \
 ENV KOONJ_API_UPSTREAM="koonj-server:8080"
 # KOONJ_KEYCLOAK_URL: public Keycloak URL written to config.js at startup
 ENV KOONJ_KEYCLOAK_URL=""
+# KOONJ_IDENTITY_PROVIDERS: Keycloak social providers shown on the sign-in page (google,github); empty hides them
+ENV KOONJ_IDENTITY_PROVIDERS=""
 
 EXPOSE 80
 

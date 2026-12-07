@@ -5,8 +5,33 @@ import { queryKeys, useTemperaturePolicy } from '../../api/hooks/queries'
 import { managementService, type TemperaturePolicy } from '../../api/services/managementService'
 import { ApiPageState } from '../../shared/ui/ApiPageState'
 import type { Navigate } from '../../shared/ui/feedback'
-import { Badge, Button, Icon, temperatureTone } from '../../shared/ui/primitives'
+import { Card, PageHeader, SectionHeading, SectionLayout, type SectionNavItem } from '../../shared/ui/layout'
+import { Badge, Button, temperatureTone } from '../../shared/ui/primitives'
 import { StorageConnectionsPage } from '../storage/StorageConnectionsPage'
+
+type Section = 'connections' | 'policies'
+
+/** HOT / WARM / COLD drawn on a time axis, so the effect of the thresholds is visible before saving. */
+function TemperatureTimeline({ hot, cold }: { hot: number; cold: number }) {
+  const valid = hot >= 1 && cold > hot
+  const span = valid ? cold * 1.35 : 1
+  const hotWidth = valid ? hot / span * 100 : 33
+  const warmWidth = valid ? (cold - hot) / span * 100 : 34
+  return <div aria-hidden="true" className="grid gap-2">
+    <div className="flex h-9 overflow-hidden rounded-lg text-[11px] font-semibold tracking-wide">
+      <span className="flex items-center bg-tone-red-bg px-2.5 text-tone-red-fg" style={{ width: hotWidth + '%' }}>HOT</span>
+      <span className="flex items-center border-x-2 border-surface bg-tone-yellow-bg px-2.5 text-tone-yellow-fg" style={{ width: warmWidth + '%' }}>WARM</span>
+      <span className="flex flex-1 items-center bg-tone-blue-bg px-2.5 text-tone-blue-fg">COLD</span>
+    </div>
+    <div className="relative h-4 text-[11px] text-muted-foreground tabular-nums">
+      <span className="absolute left-0">Modified today</span>
+      {valid && <>
+        <span className="absolute -translate-x-1/2" style={{ left: hotWidth + '%' }}>{hot}d</span>
+        <span className="absolute -translate-x-1/2" style={{ left: hotWidth + warmWidth + '%' }}>{cold}d</span>
+      </>}
+    </div>
+  </div>
+}
 
 function TemperatureEditor({ policy }: { policy: TemperaturePolicy }) {
   const client = useQueryClient()
@@ -25,29 +50,40 @@ function TemperatureEditor({ policy }: { policy: TemperaturePolicy }) {
     event.preventDefault()
     if (valid && changed) save.mutate({ hotDays: hot, coldDays: cold })
   }
+  const field = 'h-9 w-full px-3 tabular-nums'
 
-  return <form className="ops-form" onSubmit={submit}>
-    <div className="ops-policy-fields">
-      <label>Warm starts after (days)
-        <input type="number" required min={1} max={36500} value={hotDays} disabled={save.isPending}
-          onChange={event => { save.reset(); setHotDays(event.target.value) }} />
-      </label>
-      <label>Cold starts after (days)
-        <input type="number" required min={2} max={36500} value={coldDays} disabled={save.isPending}
-          onChange={event => { save.reset(); setColdDays(event.target.value) }} />
-      </label>
-    </div>
-    <ul className="ops-policy-preview" aria-label="Temperature thresholds">
-      <li><Badge tone={temperatureTone.HOT}>HOT</Badge><span>Younger than {hot || '—'} days</span></li>
-      <li><Badge tone={temperatureTone.WARM}>WARM</Badge><span>From {hot || '—'} to under {cold || '—'} days</span></li>
-      <li><Badge tone={temperatureTone.COLD}>COLD</Badge><span>{cold || '—'} days and older</span></li>
-    </ul>
-    {!valid && <p className="ops-error" role="status">Enter whole days with the warm threshold below the cold threshold.</p>}
-    {save.isError && <p className="ops-error" role="alert">{save.error.message}</p>}
-    <div className="ops-form-actions">
-      <span role="status">{save.isSuccess ? 'Policy saved' : ''}</span>
-      <Button type="submit" variant="primary" disabled={!valid || !changed || save.isPending}>{save.isPending ? 'Saving…' : 'Save policy'}</Button>
-    </div>
+  return <form onSubmit={submit}>
+    <Card title="File temperature" description="Classify files by the time since they were last modified. The policy applies across the Catalog and helps you spot data to archive."
+      footer={<>
+        <span role="status" className={save.isError || !valid ? 'text-error' : save.isSuccess ? 'text-positive' : undefined}>
+          {save.isError ? save.error.message : !valid ? 'Enter whole days with the warm threshold below the cold threshold.'
+            : save.isSuccess && !changed ? 'Policy saved.' : changed ? 'You have unsaved changes.' : 'Thresholds are measured in days.'}
+        </span>
+        <div className="flex gap-2">
+          {changed && <Button disabled={save.isPending} onClick={() => { save.reset(); setHotDays(String(policy.hotDays)); setColdDays(String(policy.coldDays)) }}>Reset</Button>}
+          <Button type="submit" variant="primary" disabled={!valid || !changed || save.isPending}>{save.isPending ? 'Saving…' : 'Save policy'}</Button>
+        </div>
+      </>}>
+      <div className="grid gap-5">
+        <TemperatureTimeline hot={hot} cold={cold} />
+        <div className="grid gap-4 sm:grid-cols-2">
+          <label className="grid gap-1.5 text-[13px] font-medium">
+            <span className="flex items-center gap-2"><Badge tone={temperatureTone.WARM}>WARM</Badge>starts after</span>
+            <span className="relative"><input className={field} type="number" required min={1} max={36500} value={hotDays} disabled={save.isPending}
+              onChange={event => { save.reset(); setHotDays(event.target.value) }} />
+              <span className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-xs text-muted-foreground">days</span></span>
+            <small className="font-normal text-muted-foreground">Younger files are HOT.</small>
+          </label>
+          <label className="grid gap-1.5 text-[13px] font-medium">
+            <span className="flex items-center gap-2"><Badge tone={temperatureTone.COLD}>COLD</Badge>starts after</span>
+            <span className="relative"><input className={field} type="number" required min={2} max={36500} value={coldDays} disabled={save.isPending}
+              onChange={event => { save.reset(); setColdDays(event.target.value) }} />
+              <span className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-xs text-muted-foreground">days</span></span>
+            <small className="font-normal text-muted-foreground">Good candidates for archiving.</small>
+          </label>
+        </div>
+      </div>
+    </Card>
   </form>
 }
 
@@ -56,25 +92,28 @@ function TemperaturePolicies() {
   if (policy.isError) return <ApiPageState error={policy.error} loadingLabel="Loading temperature policy"
     retry={() => void policy.refetch()} retrying={policy.isFetching} />
   if (!policy.data) return <ApiPageState loadingLabel="Loading temperature policy" />
-  return <section className="panel admin-group ops-settings-panel">
-    <div className="panel-heading"><div><h2>File temperature</h2>
-      <p>Set HOT, WARM, and COLD by time since the file was last modified. This policy applies across the Catalog.</p>
-    </div></div>
-    <TemperatureEditor policy={policy.data} />
-  </section>
+  return <TemperatureEditor policy={policy.data} />
 }
 
 export default function ManagementPage({ section, navigate }: { section: string | null; navigate: Navigate }) {
   const { can } = usePermissions()
   const storage = can('STORAGE_MANAGE')
   const editPolicies = can('POLICY_MANAGE')
-  const policies = editPolicies && (section === 'policies' || !storage)
+  const items: SectionNavItem<Section>[] = [
+    ...(storage ? [{ id: 'connections' as const, label: 'Storage connections', icon: 'server' as const, href: '/management' }] : []),
+    ...(editPolicies ? [{ id: 'policies' as const, label: 'Rules & policies', icon: 'thermometer' as const, href: '/management?section=policies' }] : []),
+  ]
+  const active: Section = editPolicies && (section === 'policies' || !storage) ? 'policies' : 'connections'
   return <>
-    <div className="page-heading"><div><h1>Management</h1><p>Manage storage connections and workspace policies.</p></div></div>
-    <nav className="admin-tabs filters" aria-label="Management sections">
-      {storage && <button type="button" aria-pressed={!policies} onClick={() => navigate('/management')}><Icon name="server" size={15} />Storage connections</button>}
-      {editPolicies && <button type="button" aria-pressed={policies} onClick={() => navigate('/management?section=policies')}><Icon name="layers" size={15} />Rules &amp; policies</button>}
-    </nav>
-    {policies ? <TemperaturePolicies /> : storage && <StorageConnectionsPage navigate={navigate} />}
+    <PageHeader title="Management" description="Manage the storage this project catalogs and the policies that apply to it." />
+    <SectionLayout label="Management sections" items={items} active={active} navigate={navigate}>
+      {active === 'policies' ? <>
+        <SectionHeading title="Rules & policies" description="Workspace-wide rules for classifying cataloged data." />
+        <TemperaturePolicies />
+      </> : storage && <>
+        <SectionHeading title="Storage connections" description="Local, SMB/NAS and S3-compatible locations that Koonj scans, archives to and recalls from." />
+        <StorageConnectionsPage navigate={navigate} />
+      </>}
+    </SectionLayout>
   </>
 }
