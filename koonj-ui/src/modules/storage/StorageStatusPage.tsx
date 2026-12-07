@@ -1,5 +1,8 @@
 import { useRef, useState } from 'react'
 import { useQueries } from '@tanstack/react-query'
+import { createColumnHelper, tableFeatures, useTable } from '@tanstack/react-table'
+import { DataTable } from '../../components/ui/data-table'
+import type { StorageLocationStatusDTO } from '../../api/types'
 import { connectionStatusOptions, useStorageLocations, useStorageUsage, useTransferJobs } from '../../api/hooks/queries'
 import { usePermissions } from '../../auth/WorkspacePermissions'
 import { isActiveJob, isObjectStorage } from '../../api/mappers'
@@ -8,13 +11,17 @@ import { Icon, Metric, bytes, count, percent, storageName } from '../../shared/u
 import { ConnectionStatus, currentCapacity, providers, roles, type ConnectionProbe } from './StorageConnectivity'
 import { currency, monthlySavings, savingsRate, summarizeUsage, type LocationUsage } from './storageUsage'
 
+const noLocations: StorageLocationStatusDTO[] = []
+const features = tableFeatures({})
+const column = createColumnHelper<typeof features, StorageLocationStatusDTO>()
+
 export default function StorageStatusPage() {
   const { can } = usePermissions()
   const connections = useStorageLocations()
   const usage = useStorageUsage()
   const [locationId, setLocationId] = useState('')
   const locationSelect = useRef<HTMLSelectElement>(null)
-  const locations = connections.data ?? []
+  const locations = connections.data ?? noLocations
   const probes = useQueries({ queries: locations.map(connection => connectionStatusOptions(connection.id, connection.active)) })
   const probeById = new Map(locations.map((connection, index) => [connection.id, probes[index]]))
   const summary = usage.data ? summarizeUsage(locations, usage.data) : undefined
@@ -22,6 +29,26 @@ export default function StorageStatusPage() {
   const selectedConnection = locations.find(connection => connection.id === locationId)
   const scope = selectedConnection?.id ?? ''
   const failure = connections.error ?? usage.error
+  const columns = column.columns([
+    column.display({ id: 'location', header: 'Location', meta: { rowHeader: true }, cell: ({ row: { original: connection } }) => <>
+      <button className="text-button" aria-pressed={connection.id === scope}
+        onClick={() => { setLocationId(connection.id); locationSelect.current?.focus() }}>{connection.name}</button>
+      <span>{providers[connection.providerType]} · {roles[connection.role]}</span>
+    </> }),
+    column.display({ id: 'connectivity', header: 'Connectivity', cell: ({ row: { original: connection } }) =>
+      <ConnectionStatus connection={connection} probe={probeById.get(connection.id)} /> }),
+    column.display({ id: 'usage', header: 'Cataloged usage', cell: ({ row: { original: connection } }) => {
+      const stored = summary?.locations.get(connection.id)?.stored
+      return stored ? <>{bytes(stored.sizeBytes)}<span>{count(stored.fileCount)} {isObjectStorage(connection.providerType) ? 'objects' : 'files'}</span></> : '—'
+    } }),
+    column.display({ id: 'capacity', header: 'Available capacity', cell: ({ row: { original: connection } }) => {
+      const probe = probeById.get(connection.id)
+      const capacity = currentCapacity(connection, probe)
+      return capacity ? <>{bytes(capacity.availableBytes)}<span>of {bytes(capacity.totalBytes)}</span></>
+        : connection.active && probe?.isFetching ? 'Checking…' : 'Unavailable'
+    } }),
+  ])
+  const locationTable = useTable({ features, columns, data: locations, getRowId: connection => connection.id })
 
   return <>
     <div className="page-heading"><div><h1>Storage status</h1><p>Compare capacity, cataloged usage, and estimated savings across storage locations.</p></div></div>
@@ -43,23 +70,8 @@ export default function StorageStatusPage() {
         <div><h2 id="storage-connectivity-title">Storage locations</h2><p>Choose a location to analyze it. Active connections are checked when this page opens.</p></div>
       </div>
       {locations.length ? <div className="storage-location-scroll">
-        <table className="storage-location-table">
-          <thead><tr><th scope="col">Location</th><th scope="col">Connectivity</th><th scope="col">Cataloged usage</th><th scope="col">Available capacity</th></tr></thead>
-          <tbody>{locations.map(connection => {
-            const probe = probeById.get(connection.id)
-            const stored = summary?.locations.get(connection.id)?.stored
-            const capacity = currentCapacity(connection, probe)
-            return <tr key={connection.id} data-selected={connection.id === scope || undefined}>
-              <th scope="row"><button className="text-button" aria-pressed={connection.id === scope}
-                onClick={() => { setLocationId(connection.id); locationSelect.current?.focus() }}>{connection.name}</button>
-                <span>{providers[connection.providerType]} · {roles[connection.role]}</span></th>
-              <td><ConnectionStatus connection={connection} probe={probe} /></td>
-              <td>{stored ? <>{bytes(stored.sizeBytes)}<span>{count(stored.fileCount)} {isObjectStorage(connection.providerType) ? 'objects' : 'files'}</span></> : '—'}</td>
-              <td>{capacity ? <>{bytes(capacity.availableBytes)}<span>of {bytes(capacity.totalBytes)}</span></>
-                : connection.active && probe?.isFetching ? 'Checking…' : 'Unavailable'}</td>
-            </tr>
-          })}</tbody>
-        </table>
+        <DataTable table={locationTable} className="storage-location-table"
+          rowProps={row => ({ 'data-selected': row.original.id === scope || undefined })} />
       </div> : <p className="empty compact">No storage locations configured.</p>}
     </section>}
     {can('ACTIVITY_VIEW') && <TransferActivity locationId={scope} />}

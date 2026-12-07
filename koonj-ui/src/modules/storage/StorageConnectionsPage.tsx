@@ -5,12 +5,17 @@ import { providerTypes, type ProviderType, type StorageConnectionDTO } from '../
 import { usePermissions } from '../../auth/WorkspacePermissions'
 import { ApiPageState } from '../../shared/ui/ApiPageState'
 import { Dialog, type Navigate } from '../../shared/ui/feedback'
-import { Button, Icon, count } from '../../shared/ui/primitives'
-import { ConnectionRow } from './ConnectionRow'
+import { Badge, Button, Icon, count } from '../../shared/ui/primitives'
+import { ConnectionActions, ConnectionDetailsRow, ConnectionName } from './ConnectionRow'
+import { createColumnHelper, tableFeatures, useTable } from '@tanstack/react-table'
+import { DataTable } from '../../components/ui/data-table'
 import { ConnectionSettings } from './ConnectionSettings'
-import { providers } from './StorageConnectivity'
+import { providers, roles } from './StorageConnectivity'
 
 const pageSize = 12
+const noConnections: StorageConnectionDTO[] = []
+const features = tableFeatures({})
+const column = createColumnHelper<typeof features, StorageConnectionDTO>()
 const roleFilters = [
   { value: 'all', label: 'All roles' },
   { value: 'SOURCE', label: 'Sources' },
@@ -47,16 +52,29 @@ export function StorageConnectionsPage({ navigate }: { navigate: Navigate }) {
     setExpanded(undefined)
   }
 
-  if (connections.error && !(canManage && (settings || pendingDelete))) return <ApiPageState loadingLabel="Loading storage connections" error={connections.error}
-    retry={() => void connections.refetch()} retrying={connections.isFetching} />
-  if (connections.isPending) return <ApiPageState loadingLabel="Loading storage connections" />
-
-  const registered = connections.data ?? []
+  const registered = connections.data ?? noConnections
   const filtered = filterConnections(registered, search, role, provider)
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize))
   const page = Math.min(pageIndex, pages - 1)
   const start = page * pageSize
   const visible = filtered.slice(start, start + pageSize)
+  const columns = column.columns([
+    column.display({ id: 'connection', header: 'Connection', meta: { rowHeader: true }, cell: ({ row }) => <ConnectionName connection={row.original} /> }),
+    column.accessor('basePathOrBucket', { header: 'Path or bucket', meta: { className: 'connection-row-path' } }),
+    column.accessor(connection => roles[connection.role], { id: 'role', header: 'Role' }),
+    column.display({ id: 'status', header: 'Status', cell: ({ row }) =>
+      <Badge dot tone={row.original.active ? 'green' : 'neutral'}>{row.original.active ? 'Active' : 'Inactive'}</Badge> }),
+    column.display({ id: 'actions', header: 'Actions', meta: { headerClassName: 'text-right' }, cell: ({ row }) =>
+      <ConnectionActions connection={row.original} expanded={expanded === row.original.id}
+        onToggle={() => setExpanded(expanded === row.original.id ? undefined : row.original.id)}
+        onEdit={canManage ? () => setSettings(row.original) : undefined} /> }),
+  ])
+  const table = useTable({ features, columns, data: visible, getRowId: connection => connection.id })
+
+  if (connections.error && !(canManage && (settings || pendingDelete))) return <ApiPageState loadingLabel="Loading storage connections" error={connections.error}
+    retry={() => void connections.refetch()} retrying={connections.isFetching} />
+  if (connections.isPending) return <ApiPageState loadingLabel="Loading storage connections" />
+
   const active = registered.filter(connection => connection.active).length
   const hasActiveSources = registered.some(connection => connection.active && connection.role !== 'TARGET')
 
@@ -93,14 +111,11 @@ export function StorageConnectionsPage({ navigate }: { navigate: Navigate }) {
       </div>}
       {visible.length > 0 ? <>
         <div className="connection-table-scroll">
-          <table className="connection-table" role="table" aria-label="Registered storage connections">
-            <thead role="rowgroup"><tr role="row"><th scope="col">Connection</th><th scope="col">Path or bucket</th><th scope="col">Role</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
-            <tbody role="rowgroup">{visible.map(connection => <ConnectionRow key={connection.id} connection={connection} navigate={navigate}
-              expanded={expanded === connection.id}
-              onToggle={() => setExpanded(expanded === connection.id ? undefined : connection.id)}
-              onEdit={canManage ? () => setSettings(connection) : undefined}
-              onDelete={canManage ? () => { remove.reset(); setPendingDelete(connection) } : undefined} />)}</tbody>
-          </table>
+          <DataTable table={table} className="connection-table" role="table" aria-label="Registered storage connections"
+            rowProps={row => ({ className: 'connection-row', 'data-expanded': expanded === row.original.id || undefined })}
+            renderAfterRow={row => <ConnectionDetailsRow connection={row.original} navigate={navigate} expanded={expanded === row.original.id}
+              onEdit={canManage ? () => setSettings(row.original) : undefined}
+              onDelete={canManage ? () => { remove.reset(); setPendingDelete(row.original) } : undefined} />} />
         </div>
         <div className="catalog-pagination">
           <span aria-live="polite">{count(start + 1)}–{count(start + visible.length)} of {count(filtered.length)} connections</span>

@@ -1,4 +1,4 @@
-import { Fragment, lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { Fragment, lazy, Suspense, useEffect, useRef, useState, type CSSProperties } from 'react'
 import DashboardPage from '../modules/home/DashboardPage'
 import StorageBrowserPage from '../modules/catalog/StorageBrowserPage'
 import { Topbar, themes, type Theme } from './Topbar'
@@ -8,6 +8,8 @@ import { useActivityNotifications } from '../shared/notifications/ActivityNotifi
 import { usePermissions } from '../auth/WorkspacePermissions'
 import { useAuth } from '../auth/AuthProvider'
 import { Button, Icon } from '../shared/ui/primitives'
+import { Tooltip, TooltipProvider } from '../components/ui/tooltip'
+import { cn } from '../lib/utils'
 import { LoadingRows } from '../shared/ui/feedback'
 
 const AuditLogPage = lazy(() => import('../modules/activity/AuditLogPage'))
@@ -102,43 +104,60 @@ export default function Console({ project, projects, onProjectSwitch, refreshMem
     window.scrollTo(0, 0)
   }
 
-  return <div className={collapsed ? 'app-shell sidebar-collapsed' : 'app-shell'}>
+  return <TooltipProvider delayDuration={200}><div style={{ '--sidebar-width': collapsed ? '60px' : '240px' } as CSSProperties}
+    className={cn('app-shell min-h-dvh md:grid md:grid-cols-[var(--sidebar-width)_minmax(0,1fr)]', collapsed && 'sidebar-collapsed')}>
     <a className="skip-link" href="#main-content">Skip to content</a>
-    <aside className="app-sidebar">
-      <a className="brand" href="/Home" aria-label="Koonj home" onClick={event => {
-        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
-        event.preventDefault()
-        navigate('/Home')
-      }}>
-        <span className="brand-mark" aria-hidden="true" />
-        <span className="brand-text"><strong>Koonj</strong><small>Storage Explorer</small></span>
+    <aside className="app-sidebar relative flex flex-col border-b border-border bg-sidebar md:sticky md:top-0 md:h-dvh md:border-r md:border-b-0">
+      <a className={cn('brand flex h-14 shrink-0 items-center gap-2.5 px-4 md:px-[18px]', collapsed && 'md:justify-center md:px-0')}
+        href="/Home" aria-label="Koonj home" onClick={event => {
+          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
+          event.preventDefault()
+          navigate('/Home')
+        }}>
+        <span className="size-7 shrink-0 bg-[url('/img/koonj-mark.svg')] bg-contain bg-center bg-no-repeat" aria-hidden="true" />
+        <span className={cn('grid leading-tight', collapsed && 'md:hidden')}>
+          <strong className="text-[15px] font-semibold tracking-tight">Koonj</strong>
+          <small className="text-[11px] text-muted-foreground">Storage Explorer</small>
+        </span>
       </a>
-      <div className="workspace-nav"><p className="nav-label">Workspace</p><nav id="main-navigation" aria-label="Main navigation">
-        {pages.filter(canView).map(item => <Fragment key={item.path}>
-          <a className="nav-link" href={item.path} aria-label={item.title}
-            aria-current={page === item ? 'page' : undefined} title={collapsed ? item.title : undefined} onClick={event => {
-              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-              event.preventDefault()
-              navigate(item.path)
-            }}>
-            <Icon name={item.icon} size={19} /><span className="nav-text">
-              {'shortTitle' in item ? <><span className="nav-full-title">{item.title}</span><span className="nav-short-title">{item.shortTitle}</span></> : item.title}
-            </span>{page === item && <span className="nav-indicator" />}
-          </a>
-          {item.path === '/integration' && <hr className="sidebar-divider" />}
-        </Fragment>)}
-      </nav></div>
-      <Button className="icon-button sidebar-toggle" icon="sidebar" variant="quiet" aria-expanded={!collapsed}
-        aria-controls="main-navigation" aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} onClick={() => {
-          localStorage.setItem('koonj-sidebar', collapsed ? 'expanded' : 'collapsed')
-          setCollapsed(!collapsed)
-        }} />
-      <footer className="sidebar-footer">© 2026 Apps that Matter</footer>
+      <div className="min-h-0 overflow-y-auto px-3 pb-2 md:flex-1 md:pt-3 md:pb-3">
+        <p className={cn('mb-1.5 hidden px-2 text-[11px] font-medium text-muted-foreground md:block', collapsed && 'md:hidden')}>Workspace</p>
+        <nav id="main-navigation" aria-label="Main navigation" className="flex flex-wrap gap-1 md:grid md:gap-0.5">
+          {pages.filter(canView).map(item => <Fragment key={item.path}>
+            <Tooltip content={item.title} disabled={!collapsed}>
+              <a href={item.path} aria-label={item.title} aria-current={page === item ? 'page' : undefined}
+                className={cn('nav-link group flex h-8 items-center gap-2.5 rounded-md px-2 text-[13px] font-medium whitespace-nowrap text-muted-foreground transition-colors hover:bg-subtle hover:text-foreground aria-[current=page]:bg-subtle aria-[current=page]:text-foreground',
+                  collapsed && 'md:justify-center md:px-0')}
+                onClick={event => {
+                  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+                  event.preventDefault()
+                  navigate(item.path)
+                }}>
+                <Icon name={item.icon} size={16} className="opacity-80 group-aria-[current=page]:opacity-100" />
+                <span className={cn('nav-text truncate', collapsed && 'md:hidden')}>
+                  {'shortTitle' in item ? <><span className="hidden md:inline">{item.title}</span><span className="md:hidden">{item.shortTitle}</span></> : item.title}
+                </span>
+              </a>
+            </Tooltip>
+            {item.path === '/integration' && <hr className="my-2 hidden border-border md:block" />}
+          </Fragment>)}
+        </nav>
+      </div>
+      <div className={cn('hidden shrink-0 items-center gap-2 border-t border-border px-3 py-2.5 md:flex', collapsed ? 'md:flex-col' : 'justify-between')}>
+        <footer className={cn('sidebar-footer truncate text-[11px] text-muted-foreground', collapsed && 'md:hidden')}>© 2026 Apps that Matter</footer>
+        <Tooltip content={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} disabled={!collapsed}>
+          <Button className="icon-button hidden md:inline-flex" icon="sidebar" variant="quiet" aria-expanded={!collapsed}
+            aria-controls="main-navigation" aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} onClick={() => {
+              localStorage.setItem('koonj-sidebar', collapsed ? 'expanded' : 'collapsed')
+              setCollapsed(!collapsed)
+            }} />
+        </Tooltip>
+      </div>
     </aside>
-    <div className="app-body">
+    <div className="app-body flex min-w-0 flex-col">
       <Topbar title={page.title} pages={pages.filter(canView)} navigate={navigate} theme={theme}
         onThemeChange={setTheme} canViewActivity={canViewActivity} project={project} projects={projects} onProjectSwitch={onProjectSwitch} />
-      <main id="main-content" className="main-content" tabIndex={-1}>
+      <main id="main-content" className="main-content mx-auto w-full max-w-[1440px] flex-1 px-4 pt-6 pb-12 outline-none sm:px-6 lg:px-8 lg:pt-8" tabIndex={-1}>
         {!pageAllowed ? null : page.path === '/explorer' ? <StorageBrowserPage key={location} initialConnection={params.get('endpoint')} initialEntry={params.get('entry')}
             initialPath={params.get('path')} navigate={navigate} />
           : page.path === '/activities' ? <Suspense fallback={<LoadingRows label="Loading activity" />}>
@@ -172,5 +191,5 @@ export default function Console({ project, projects, onProjectSwitch, refreshMem
       </main>
     </div>
     <NotificationPopup navigate={canViewActivity ? navigate : undefined} />
-  </div>
+  </div></TooltipProvider>
 }

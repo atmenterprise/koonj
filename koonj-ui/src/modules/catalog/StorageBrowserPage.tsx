@@ -1,9 +1,10 @@
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createColumnHelper, flexRender, tableFeatures, useTable } from '@tanstack/react-table'
 import { useScanMutation } from '../../api/hooks/mutations'
 import { useActiveArchives, useCatalogSnapshot, useCatalogLocations, useTemperaturePolicy, useTransferJobs } from '../../api/hooks/queries'
 import { folderTree, isActiveJob, isObjectStorage, stateLabels, type FolderNode } from '../../api/mappers'
-import type { CatalogMetadataTarget, ProviderType } from '../../api/types'
+import type { CatalogMetadataTarget, FileMetadataDTO, ProviderType } from '../../api/types'
 import { usePermissions } from '../../auth/WorkspacePermissions'
 import { ApiPageState } from '../../shared/ui/ApiPageState'
 import { Badge, Button, Icon, bytes, count, date, storageName, temperatureTone, time } from '../../shared/ui/primitives'
@@ -18,6 +19,10 @@ import { temperatureOf } from './fileDates'
 import { planTransfers, type TransferPlan } from './transferSelection'
 import { SymlinkTarget } from './SymlinkTarget'
 import { TransferDialog, type CatalogTransferAction } from './TransferDialog'
+
+type CatalogEntry = ({ kind: 'folder'; key: string; node: FolderNode } | { kind: 'file'; key: string; file: FileMetadataDTO }) & { depth: number }
+const catalogFeatures = tableFeatures({})
+const catalogColumn = createColumnHelper<typeof catalogFeatures, CatalogEntry>()
 
 function ArchiveSpinner() {
   return <span className="catalog-archive-spinner" title="Archive in progress" role="img" aria-label="Archive in progress">
@@ -192,7 +197,7 @@ export default function StorageBrowserPage({ initialConnection, initialEntry, in
   const currentPage = Math.min(page ?? Math.max(0, Math.floor(initialIndex / pageSize)), totalPages - 1)
   const pageEntries = useMemo(() => ordered.slice(currentPage * pageSize, (currentPage + 1) * pageSize), [ordered, currentPage, pageSize])
   const visible = useMemo(() => {
-    const rows: (typeof ordered[number] & { depth: number })[] = []
+    const rows: CatalogEntry[] = []
     function append(entries: typeof ordered, depth: number) {
       for (const entry of entries) {
         rows.push({ ...entry, depth })
@@ -272,6 +277,97 @@ export default function StorageBrowserPage({ initialConnection, initialEntry, in
   const getItemKey = useCallback((index: number) => visible[index].key, [visible])
   const virtual = useVirtualizer({ count: visible.length, getScrollElement: () => viewport.current, estimateSize: () => 58,
     getItemKey, overscan: 8 })
+  const targetOf = (entry: CatalogEntry): CatalogMetadataTarget => entry.kind === 'folder'
+    ? { scope: 'FOLDER', path: entry.node.prefix } : { scope: 'FILE', path: entry.file.relativePath }
+  const sortHeader = (column: CatalogColumn) => {
+    const direction = sort?.column === column ? sort.direction : undefined
+    return <button type="button" className="catalog-sort" onClick={() => sortBy(column)}>
+      {catalogColumns[column]} <Icon name={direction === 'ascending' ? 'up' : direction === 'descending' ? 'sortDown' : 'sort'} size={13} />
+    </button>
+  }
+  const columns = catalogColumn.columns([
+    catalogColumn.display({ id: 'select', header: () => <input type="checkbox" aria-label="Select all files and folders in this location"
+      title="Select all items, including other pages and subfolders"
+      ref={input => { if (input) input.indeterminate = !wholeFolderSelected && selection.size > 0 }}
+      disabled={!canSelect || !total} checked={wholeFolderSelected}
+      onChange={event => setSelection(event.target.checked ? new Set([folder]) : new Set())} />,
+    cell: ({ row: { original: entry } }) => <span role="cell"><input type="checkbox"
+      aria-label={entry.kind === 'folder' ? 'Select folder ' + entry.node.name : 'Select ' + entry.file.fileName}
+      disabled={!canSelect || wholeFolderSelected} checked={canSelect && (wholeFolderSelected || selection.has(entry.key))}
+      onChange={event => toggle(entry.key, event.target.checked)} /></span> }),
+    catalogColumn.display({ id: 'name', header: () => sortHeader('name'), cell: ({ row: { original: entry } }) => {
+      const indent = { paddingInlineStart: Math.min(entry.depth, 5) * 12 }
+      if (entry.kind === 'folder') {
+        const { node } = entry
+        const totals = totalsByFolder.get(node.prefix)
+        const expandable = Boolean(totals && (totals.files || totals.folders))
+        const expanded = expandedFolders.has(node.prefix)
+        return <div role="cell" className="catalog-name catalog-folder-name" style={indent}>
+          {expandable ? <button type="button" className="catalog-disclosure" aria-expanded={expanded}
+            aria-label={(expanded ? 'Collapse ' : 'Expand ') + node.name}
+            onClick={() => toggleFolder(node.prefix)}>
+            <Icon name={expanded ? 'down' : 'chevron'} size={15} />
+          </button> : <span className="catalog-disclosure" aria-hidden="true" />}
+          <button type="button" className="text-button" title={node.prefix} onClick={() => openFolder(node.prefix)}>
+            <span className="catalog-folder-icon"><Icon name="folder" size={16} /></span>
+            <span className="catalog-folder-label"><strong>{node.name}</strong><small>{folderSummary(totals)}</small></span>
+          </button>
+          {archiveIndicators.folderPaths.has(node.prefix) && <ArchiveSpinner />}
+        </div>
+      }
+      const { file } = entry
+      const symlink = file.entryType === 'SYMLINK'
+      return <div className="catalog-entry-name" role="cell" style={indent}>
+        <div className="catalog-file-name">
+          <div className="catalog-name catalog-file-label"><Icon name={symlink ? 'link' : 'file'} size={16} />
+            <span className="catalog-file-title" title={file.relativePath}>{file.fileName}</span>
+            {archiveIndicators.filePaths.has(file.relativePath) && <ArchiveSpinner />}
+            {symlink && <Badge tone="blue">SYMLINK</Badge>}
+          </div>
+          {symlink && <SymlinkTarget file={file} locations={endpoints} navigate={navigate} />}
+        </div>
+      </div>
+    } }),
+    catalogColumn.display({ id: 'size', header: () => sortHeader('size'), meta: { headerClassName: 'catalog-column-size' },
+      cell: ({ row: { original: entry } }) => <span role="cell" className="catalog-column-size">{entry.kind === 'folder'
+        ? bytes(totalsByFolder.get(entry.node.prefix)?.sizeBytes ?? 0) : entry.file.entryType === 'SYMLINK' ? '0B' : bytes(entry.file.sizeBytes)}</span> }),
+    catalogColumn.display({ id: 'state', header: () => sortHeader('state'), cell: ({ row: { original: entry } }) => {
+      if (entry.kind === 'folder') return <span role="cell">—</span>
+      const { file } = entry
+      const archived = file.storageState === 'ARCHIVED'
+      const stateLabel = stateLabels[file.storageState]
+      const storageClass = file.s3StorageClass
+      return <span role="cell" className="catalog-file-state">
+        <Badge dot tone={archived || file.storageState === 'ARCHIVED_COPY' ? 'green' : file.storageState === 'FAILED' ? 'red' : 'neutral'}>
+          <span>{archived && storageClass ? stateLabel + ' · ' + (storageName[storageClass] ?? storageClass) : stateLabel}</span>
+        </Badge>
+      </span>
+    } }),
+    catalogColumn.display({ id: 'temperature', header: () => sortHeader('temperature'), cell: ({ row: { original: entry } }) => {
+      const temperature = entry.kind === 'file' ? temperatureOf(entry.file.lastModifiedAt, temperaturePolicy) : undefined
+      return <span role="cell">{temperature ? <Badge tone={temperatureTone[temperature]}>{temperature}</Badge> : '—'}</span>
+    } }),
+    catalogColumn.display({ id: 'modified', header: () => sortHeader('modified'), cell: ({ row: { original: entry } }) => {
+      const modified = entry.kind === 'file' ? entry.file.lastModifiedAt : undefined
+      return <span role="cell">{modified ? <time className="catalog-modified-time" dateTime={modified}>
+        {date(modified)}<small>{time(modified)}</small>
+      </time> : '—'}</span>
+    } }),
+    catalogColumn.display({ id: 'integrity', header: () => sortHeader('integrity'), cell: ({ row: { original: entry } }) =>
+      <span role="cell">{entry.kind === 'file' && entry.file.checksumSha256 ? <Badge tone="green">Recorded</Badge> : '—'}</span> }),
+    catalogColumn.display({ id: 'tags', header: () => sortHeader('tags'), cell: ({ row: { original: entry } }) =>
+      <TagsCell tags={annotations.data ? directMetadataFor(index, targetOf(entry)).tags : undefined} failed={annotations.isError} /> }),
+    catalogColumn.display({ id: 'actions', header: () => <span className="sr-only">Favorite and metadata</span>,
+      meta: { headerClassName: 'catalog-action-cell' }, cell: ({ row: { original: entry } }) => {
+        const name = entry.kind === 'folder' ? entry.node.name : entry.file.fileName
+        return <div role="cell" className="catalog-action-cell">
+          {favoriteButton(targetOf(entry), name)}
+          <MetadataButton name={name} onClick={() => setInspectedId(entry.kind === 'folder' ? entry.node.prefix : entry.file.id)} />
+        </div>
+      } }),
+  ])
+  const table = useTable({ features: catalogFeatures, columns, data: visible, getRowId: entry => entry.key })
+  const tableRows = table.getRowModel().rows
   const locatedKey = ordered[initialIndex]?.key
   useEffect(() => {
     if (initialIndex >= 0) virtual.scrollToIndex(initialIndex % pageSize, { align: 'center' })
@@ -385,101 +481,27 @@ export default function StorageBrowserPage({ initialConnection, initialEntry, in
           <div className="catalog-viewport" ref={viewport} tabIndex={0} role="region" aria-label="Scrollable catalog table">
             <div className="catalog-table catalog-table-tags" role="table" aria-label="Catalog folders and files"
               aria-rowcount={visible.length + 1}>
-              <div className="catalog-row catalog-table-header" role="row" aria-rowindex={1}>
-                <span role="columnheader"><input type="checkbox" aria-label="Select all files and folders in this location"
-                  title="Select all items, including other pages and subfolders"
-                  ref={input => { if (input) input.indeterminate = !wholeFolderSelected && selection.size > 0 }}
-                  disabled={!canSelect || !total} checked={wholeFolderSelected}
-                  onChange={event => setSelection(event.target.checked ? new Set([folder]) : new Set())} /></span>
-                {(Object.keys(catalogColumns) as CatalogColumn[]).map(column => {
-                  const direction = sort?.column === column ? sort.direction : undefined
-                  return <span role="columnheader" key={column} aria-sort={direction} className={`catalog-column-${column}`}>
-                    <button type="button" className="catalog-sort" onClick={() => sortBy(column)}>
-                      {catalogColumns[column]} <span aria-hidden="true">{direction === 'ascending' ? '↑' : direction === 'descending' ? '↓' : '↕'}</span>
-                    </button>
+              {table.getHeaderGroups().map(group => <div className="catalog-row catalog-table-header" role="row" aria-rowindex={1} key={group.id}>
+                {group.headers.map(header => {
+                  const sortable = header.column.id in catalogColumns
+                  const direction = sortable && sort?.column === header.column.id ? sort.direction : undefined
+                  const meta = header.column.columnDef.meta as { headerClassName?: string } | undefined
+                  return <span role="columnheader" key={header.id} aria-sort={direction}
+                    className={sortable ? `catalog-column-${header.column.id}` : meta?.headerClassName}>
+                    {flexRender(header.column.columnDef.header, header.getContext())}
                   </span>
                 })}
-                <span role="columnheader" className="catalog-action-cell"><span className="sr-only">Favorite and metadata</span></span>
-              </div>
+              </div>)}
               <div className="virtual-items" role="rowgroup" style={{ height: virtual.getTotalSize() }}>
                 {virtual.getVirtualItems().map(item => {
-                  const entry = visible[item.index]
-                  const target: CatalogMetadataTarget = entry.kind === 'folder' ? { scope: 'FOLDER', path: entry.node.prefix }
-                    : { scope: 'FILE', path: entry.file.relativePath }
-                  const tags = <TagsCell tags={annotations.data ? directMetadataFor(index, target).tags : undefined}
-                    failed={annotations.isError} />
+                  const row = tableRows[item.index]
+                  if (!row) return null
+                  const entry = row.original
                   const position = { transform: `translateY(${item.start}px)`, height: item.size }
-                  const indent = { paddingInlineStart: Math.min(entry.depth, 5) * 12 }
                   const rowState = (wholeFolderSelected || selection.has(entry.key) ? ' checked' : '') + (entry.key === locatedKey ? ' located' : '')
-                  if (entry.kind === 'folder') {
-                    const { node } = entry
-                    const totals = totalsByFolder.get(node.prefix)
-                    const expandable = Boolean(totals && (totals.files || totals.folders))
-                    const expanded = expandedFolders.has(node.prefix)
-                    const summary = folderSummary(totals)
-                    return <div className={`catalog-row virtual-row catalog-folder-row${rowState}`}
-                      role="row" aria-rowindex={item.index + 2} key={node.prefix} style={position}>
-                      <span role="cell"><input type="checkbox" aria-label={'Select folder ' + node.name}
-                        disabled={!canSelect || wholeFolderSelected} checked={canSelect && (wholeFolderSelected || selection.has(node.prefix))}
-                        onChange={event => toggle(node.prefix, event.target.checked)} /></span>
-                      <div role="cell" className="catalog-name catalog-folder-name" style={indent}>
-                        {expandable ? <button type="button" className="catalog-disclosure" aria-expanded={expanded}
-                          aria-label={(expanded ? 'Collapse ' : 'Expand ') + node.name}
-                          onClick={() => toggleFolder(node.prefix)}>
-                          <Icon name={expanded ? 'down' : 'chevron'} size={15} />
-                        </button> : <span className="catalog-disclosure" aria-hidden="true" />}
-                        <button type="button" className="text-button" title={node.prefix} onClick={() => openFolder(node.prefix)}>
-                          <span className="catalog-folder-icon"><Icon name="folder" size={17} /></span>
-                          <span className="catalog-folder-label"><strong>{node.name}</strong><small>{summary}</small></span>
-                        </button>
-                        {archiveIndicators.folderPaths.has(node.prefix) && <ArchiveSpinner />}
-                      </div>
-                      <span role="cell" className="catalog-column-size">{bytes(totals?.sizeBytes ?? 0)}</span>
-                      {Array.from({ length: 4 }, (_, index) => <span role="cell" key={index}>—</span>)}
-                      {tags}
-                      <div role="cell" className="catalog-action-cell">
-                        {favoriteButton(target, node.name)}
-                        <MetadataButton name={node.name} onClick={() => setInspectedId(node.prefix)} />
-                      </div>
-                    </div>
-                  }
-                  const { file } = entry
-                  const stateLabel = stateLabels[file.storageState]
-                  const temperature = temperatureOf(file.lastModifiedAt, temperaturePolicy)
-                  const storageClass = file.s3StorageClass
-                  const archived = file.storageState === 'ARCHIVED'
-                  const symlink = file.entryType === 'SYMLINK'
-                  return <div className={`catalog-row virtual-row${rowState}`} role="row" aria-rowindex={item.index + 2} key={file.id} style={position}>
-                    <span role="cell"><input type="checkbox" aria-label={'Select ' + file.fileName} disabled={!canSelect || wholeFolderSelected} checked={canSelect && (wholeFolderSelected || selection.has(file.id))}
-                      onChange={event => toggle(file.id, event.target.checked)} /></span>
-                    <div className="catalog-entry-name" role="cell" style={indent}>
-                      <div className="catalog-file-name">
-                        <div className="catalog-name catalog-file-label"><Icon name={symlink ? 'link' : 'file'} size={17} />
-                          <span className="catalog-file-title" title={file.relativePath}>{file.fileName}</span>
-                          {archiveIndicators.filePaths.has(file.relativePath) && <ArchiveSpinner />}
-                          {symlink && <Badge tone="blue">SYMLINK</Badge>}
-                        </div>
-                        {symlink && <SymlinkTarget file={file} locations={endpoints} navigate={navigate} />}
-                      </div>
-                    </div>
-                    <span role="cell" className="catalog-column-size">{symlink ? '0B' : bytes(file.sizeBytes)}</span>
-                    <span role="cell" className="catalog-file-state">
-                      <Badge dot tone={archived || file.storageState === 'ARCHIVED_COPY' ? 'green' : file.storageState === 'FAILED' ? 'red' : 'neutral'}>
-                        <span>{archived && storageClass ? stateLabel + ' · ' + (storageName[storageClass] ?? storageClass) : stateLabel}</span>
-                      </Badge>
-                    </span>
-                    <span role="cell">{temperature ? <Badge tone={temperatureTone[temperature]}>{temperature}</Badge> : '—'}</span>
-                    <span role="cell">{file.lastModifiedAt
-                      ? <time className="catalog-modified-time" dateTime={file.lastModifiedAt}>
-                        {date(file.lastModifiedAt)}<small>{time(file.lastModifiedAt)}</small>
-                      </time>
-                      : '—'}</span>
-                    <span role="cell">{file.checksumSha256 ? <Badge tone="green">Recorded</Badge> : '—'}</span>
-                    {tags}
-                    <div role="cell" className="catalog-action-cell">
-                      {favoriteButton(target, file.fileName)}
-                      <MetadataButton name={file.fileName} onClick={() => setInspectedId(file.id)} />
-                    </div>
+                  return <div className={`catalog-row virtual-row${entry.kind === 'folder' ? ' catalog-folder-row' : ''}${rowState}`}
+                    role="row" aria-rowindex={item.index + 2} key={row.id} style={position}>
+                    {row.getAllCells().map(cell => <Fragment key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</Fragment>)}
                   </div>
                 })}
               </div>

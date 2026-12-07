@@ -1,4 +1,6 @@
-import { Fragment, useState } from 'react'
+import { useState } from 'react'
+import { createColumnHelper, tableFeatures, useTable } from '@tanstack/react-table'
+import { DataTable } from '../../components/ui/data-table'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { jobHistoryKey, queryKeys, useCatalogLocations, useTransferJobs } from '../../api/hooks/queries'
 import { isActiveJob, jobLabels, operationLabels } from '../../api/mappers'
@@ -14,6 +16,8 @@ import { Button, Icon, count, percent } from '../../shared/ui/primitives'
 import { JobDetails, JobTime } from './JobDetails'
 
 const pageSize = 25
+const features = tableFeatures({})
+const column = createColumnHelper<typeof features, TransferJobDTO>()
 const filters = ['All activity', 'Active', 'Completed', 'Needs attention'] as const
 const operationIcons = { ARCHIVE: 'upload', RECALL: 'download', SCAN: 'scan' } as const
 const needsAttention = (job: TransferJobDTO) => job.status === 'FAILED' || job.status === 'PARTIAL_FAILURE'
@@ -111,6 +115,44 @@ export default function AuditLogPage({ initialJob }: { initialJob: string | null
   const selectedPage = Math.min(pageCount - 1, page ?? Math.max(0, Math.floor(filtered.findIndex(job => job.id === initialJob) / pageSize)))
   const visible = filtered.slice(selectedPage * pageSize, (selectedPage + 1) * pageSize)
 
+  const columns = column.columns([
+    column.display({ id: 'details', header: 'Details', meta: { srOnlyHeader: true }, cell: ({ row: { original: job } }) => {
+      const open = expanded === job.id
+      return <Button className="icon-button activity-disclosure" variant="quiet" icon={open ? 'down' : 'chevron'}
+        aria-label={`Details for ${operationLabels[job.operation].toLowerCase()} job ${job.id}`}
+        aria-expanded={open} aria-controls={open ? 'job-details-' + job.id : undefined} onClick={() => setExpanded(open ? null : job.id)} />
+    } }),
+    column.display({ id: 'activity', header: 'Activity', cell: ({ row: { original: job } }) => <div className="activity-operation">
+      <span className={`icon-tile ${job.operation === 'RECALL' ? 'blue' : job.operation === 'ARCHIVE' ? 'yellow' : 'neutral'}`}>
+        <Icon name={operationIcons[job.operation]} size={15} />
+      </span>
+      <span><strong>{operationLabels[job.operation]}</strong><small><code title={job.id}>{job.id.slice(0, 8)}</code></small></span>
+    </div> }),
+    column.display({ id: 'storage', header: 'Storage locations', cell: ({ row: { original: job } }) => {
+      const destination = job.targetConnectionId ? nameOf(job.targetConnectionId) : undefined
+      return <div className="activity-storage">
+        <span>{nameOf(job.sourceConnectionId)}</span>
+        {destination && <><span className="activity-storage-arrow" aria-hidden="true">→</span>
+          <span className="sr-only"> to </span><span>{destination}</span></>}
+      </div>
+    } }),
+    column.display({ id: 'actor', header: 'Triggered by', cell: ({ row: { original: job } }) => <span className="activity-actor">{actorOf(job)}</span> }),
+    column.display({ id: 'started', header: 'Started', cell: ({ row: { original: job } }) =>
+      <JobTime timestamp={job.startedAt} fallback={job.status === 'PENDING' ? 'Queued' : 'Not recorded'} /> }),
+    column.display({ id: 'finished', header: 'Finished', cell: ({ row: { original: job } }) => <JobTime timestamp={job.completedAt} /> }),
+    column.display({ id: 'progress', header: 'Progress', cell: ({ row: { original: job } }) => <JobProgress job={job} /> }),
+    column.display({ id: 'status', header: 'Status', cell: ({ row: { original: job } }) => <>
+      <JobStatusBadge status={job.status} />
+      {job.failedFiles > 0 && <small className="activity-failure-count">{count(job.failedFiles)} {job.failedFiles === 1 ? 'failure' : 'failures'}</small>}
+      <div className="activity-job-controls">{actionsFor(job, can).map(action =>
+        <Button key={action} variant="quiet" icon={controls[action].icon} disabled={control.isPending}
+          aria-label={`${controls[action].label} ${operationLabels[job.operation].toLowerCase()} job ${job.id}`}
+          title={action === 'PAUSE' || action === 'STOP' ? 'Takes effect at the next safe checkpoint' : undefined}
+          onClick={() => control.mutate({ id: job.id, action })}>{controls[action].label}</Button>)}</div>
+    </> }),
+  ])
+  const table = useTable({ features, columns, data: visible, getRowId: job => job.id })
+
   if (jobs.isError && !jobs.data) return <ApiPageState loadingLabel="Loading activity" error={jobs.error}
     retry={() => void jobs.refetch()} retrying={jobs.isFetching} />
   if (jobs.isPending) return <ApiPageState loadingLabel="Loading activity" />
@@ -126,53 +168,18 @@ export default function AuditLogPage({ initialJob }: { initialJob: string | null
       </div>
       {visible.length > 0 ?
         <div className="activity-viewport" role="region" aria-label="Scrollable activity table" tabIndex={0}>
-        <table className="activity-table activity-ledger">
-          <colgroup><col className="activity-disclosure-column" /><col className="activity-name-column" />
-            <col className="activity-storage-column" /><col className="activity-actor-column" />
-            <col className="activity-time-column" /><col className="activity-time-column" />
-            <col className="activity-progress-column" /><col className="activity-status-column" /></colgroup>
-          <thead><tr>
-          <th scope="col"><span className="sr-only">Details</span></th><th scope="col">Activity</th>
-          <th scope="col">Storage locations</th><th scope="col">Triggered by</th><th scope="col">Started</th>
-          <th scope="col">Finished</th><th scope="col">Progress</th><th scope="col">Status</th>
-        </tr></thead><tbody>{visible.map(job => {
-          const open = expanded === job.id
-          const detailId = 'job-details-' + job.id
-          const source = nameOf(job.sourceConnectionId)
-          const destination = job.targetConnectionId ? nameOf(job.targetConnectionId) : undefined
-          const actor = actorOf(job)
-          return <Fragment key={job.id}>
-            <tr className={open ? 'expanded' : undefined}>
-              <td><Button className="icon-button activity-disclosure" variant="quiet" icon={open ? 'down' : 'chevron'}
-                aria-label={`Details for ${operationLabels[job.operation].toLowerCase()} job ${job.id}`}
-                aria-expanded={open} aria-controls={open ? detailId : undefined} onClick={() => setExpanded(open ? null : job.id)} /></td>
-              <td><div className="activity-operation">
-                <span className={`icon-tile ${job.operation === 'RECALL' ? 'blue' : job.operation === 'ARCHIVE' ? 'yellow' : 'neutral'}`}>
-                  <Icon name={operationIcons[job.operation]} size={15} />
-                </span>
-                <span><strong>{operationLabels[job.operation]}</strong><small><code title={job.id}>{job.id.slice(0, 8)}</code></small></span>
-              </div></td>
-              <td><div className="activity-storage">
-                <span>{source}</span>
-                {destination && <><span className="activity-storage-arrow" aria-hidden="true">→</span>
-                  <span className="sr-only"> to </span><span>{destination}</span></>}
-              </div></td>
-              <td><span className="activity-actor">{actor}</span></td>
-              <td><JobTime timestamp={job.startedAt} fallback={job.status === 'PENDING' ? 'Queued' : 'Not recorded'} /></td>
-              <td><JobTime timestamp={job.completedAt} /></td>
-              <td><JobProgress job={job} /></td>
-              <td><JobStatusBadge status={job.status} />
-                {job.failedFiles > 0 && <small className="activity-failure-count">{count(job.failedFiles)} {job.failedFiles === 1 ? 'failure' : 'failures'}</small>}
-                <div className="activity-job-controls">{actionsFor(job, can).map(action =>
-                  <Button key={action} variant="quiet" icon={controls[action].icon} disabled={control.isPending}
-                    aria-label={`${controls[action].label} ${operationLabels[job.operation].toLowerCase()} job ${job.id}`}
-                    title={action === 'PAUSE' || action === 'STOP' ? 'Takes effect at the next safe checkpoint' : undefined}
-                    onClick={() => control.mutate({ id: job.id, action })}>{controls[action].label}</Button>)}</div>
-              </td>
-            </tr>
-            {open && <tr><td colSpan={8} className="details-cell"><JobDetails job={job} id={detailId} actor={actor} /></td></tr>}
-          </Fragment>
-        })}</tbody></table></div> : <p className="empty">No matching jobs.</p>}
+          <DataTable table={table} className="activity-table activity-ledger"
+            colgroup={<colgroup><col className="activity-disclosure-column" /><col className="activity-name-column" />
+              <col className="activity-storage-column" /><col className="activity-actor-column" />
+              <col className="activity-time-column" /><col className="activity-time-column" />
+              <col className="activity-progress-column" /><col className="activity-status-column" /></colgroup>}
+            rowProps={row => ({ className: expanded === row.original.id ? 'expanded' : undefined })}
+            renderAfterRow={row => expanded === row.original.id && <tr className="details-row">
+              <td colSpan={8} className="details-cell"><JobDetails job={row.original} id={'job-details-' + row.original.id} actor={actorOf(row.original)} /></td>
+            </tr>} />
+        </div> : <div className="empty flex flex-col items-center gap-2">
+          <span className="grid size-9 place-items-center rounded-full bg-subtle"><Icon name="activity" size={16} /></span>No matching jobs.
+        </div>}
       <div className="catalog-pagination">
         <span aria-live="polite">{count(filtered.length)} {filtered.length === 1 ? 'activity' : 'activities'}</span>
         <div className="catalog-page-actions">

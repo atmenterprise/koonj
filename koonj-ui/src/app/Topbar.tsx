@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { useCatalogSnapshot, useCatalogLocations, useTransferJobs } from '../api/hooks/queries'
 import { jobLabels, operationLabels } from '../api/mappers'
 import type { Project } from '../api/services/projectService'
@@ -13,17 +13,23 @@ import type { Navigate } from '../shared/ui/feedback'
 import { useQueries } from '@tanstack/react-query'
 import { catalogMetadataOptions } from '../modules/catalog/catalogMetadata'
 import { catalogSearchResults } from '../modules/catalog/catalogSearchResults'
-import { Button, Icon, type IconName } from '../shared/ui/primitives'
+import { Icon, type IconName } from '../shared/ui/primitives'
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator,
+  DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger,
+} from '../components/ui/dropdown-menu'
+import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover'
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '../components/ui/select'
 
 type SearchPage = { path: string; title: string; icon: IconName }
 type Result = { title: string; detail: string; icon: IconName; href: string }
 
 export const themes = [
-  { id: 'classic', label: 'Classic', background: '#fcfcfc', accent: '#ffde59' },
-  { id: 'professional', label: 'Professional', background: '#fff', accent: '#172f59' },
-  { id: 'light', label: 'Light', background: '#fff', accent: '#e9edf2' },
-  { id: 'dark', label: 'Dark', background: '#18181b', accent: '#ffde59' },
-  { id: 'sepia', label: 'Sepia', background: '#f3eee3', accent: '#dfc188' },
+  { id: 'classic', label: 'Classic', background: '#ffffff', accent: '#18181b' },
+  { id: 'professional', label: 'Professional', background: '#ffffff', accent: '#1e3a8a' },
+  { id: 'light', label: 'Light', background: '#ffffff', accent: '#e9edf2' },
+  { id: 'dark', label: 'Dark', background: '#09090b', accent: '#fafafa' },
+  { id: 'sepia', label: 'Sepia', background: '#fbfaf7', accent: '#37352f' },
 ] as const
 export type Theme = typeof themes[number]['id']
 
@@ -157,102 +163,108 @@ function GlobalSearch({ pages, navigate, jobs }: { pages: SearchPage[]; navigate
   </div>
 }
 
-function ToolbarPopover({ label, triggerContent, triggerClass, panelClass, children }: {
-  label: string; triggerContent: ReactNode; triggerClass: string; panelClass: string; children: (close: () => void) => ReactNode
-}) {
-  const [open, setOpen] = useState(false)
-  const menu = useRef<HTMLDivElement>(null)
-  const trigger = useRef<HTMLButtonElement>(null)
-  const id = useId()
-
-  useEffect(() => {
-    if (!open) return
-    function outside(event: PointerEvent) {
-      if (event.target instanceof Node && !menu.current?.contains(event.target)) setOpen(false)
-    }
-    document.addEventListener('pointerdown', outside)
-    return () => document.removeEventListener('pointerdown', outside)
-  }, [open])
-
-  function close() {
-    setOpen(false)
-    trigger.current?.focus()
-  }
-
-  return <div className="toolbar-disclosure" ref={menu} onBlur={event => {
-    if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false)
-  }} onKeyDown={event => {
-    if (event.key === 'Escape' && open) { event.preventDefault(); close() }
-  }}>
-    <button ref={trigger} className={triggerClass} type="button" aria-label={label} title={label}
-      aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen(!open)}>
-      {triggerContent}
-    </button>
-    {open && <section id={id} className={'topbar-popover ' + panelClass} aria-label={label}>{children(close)}</section>}
-  </div>
-}
-
-function ThemePicker({ theme, onChange }: { theme: Theme; onChange: (theme: Theme) => void }) {
-  const [open, setOpen] = useState(false)
-  const trigger = useRef<HTMLButtonElement>(null)
-  const id = useId()
-  const current = themes.find(option => option.id === theme) ?? themes[0]
-
-  function close() {
-    trigger.current?.focus()
-    setOpen(false)
-  }
-
-  return <div className="theme-picker" onKeyDown={event => {
-    if (event.key !== 'Escape' || !open) return
-    event.preventDefault()
-    event.stopPropagation()
-    close()
-  }}>
-    <button ref={trigger} className="button theme-trigger" type="button" aria-expanded={open} aria-controls={open ? id : undefined}
-      onClick={() => setOpen(!open)}>
-      <span>Theme</span><span className="current-theme">{current.label}</span><Icon name="down" size={13} />
-    </button>
-    {open && <div id={id} className="theme-options" role="group" aria-label="Choose a theme">
-      {themes.map(option => <button type="button" className="theme-option" key={option.id} aria-pressed={theme === option.id}
-        onClick={() => { onChange(option.id); close() }}>
-        <span className="theme-swatch" aria-hidden="true" style={{ background: `linear-gradient(135deg, ${option.background} 50%, ${option.accent} 50%)` }} />
-        <span>{option.label}</span>
-        {theme === option.id && <Icon name="check" size={12} />}
-      </button>)}
-    </div>}
-  </div>
-}
-
 function ProfileMenu({ theme, onThemeChange, onSettings }: {
   theme: Theme; onThemeChange: (theme: Theme) => void; onSettings: () => void
 }) {
   const { user, logout } = useAuth()
   const { notify } = useActivityNotifications()
   const [pending, setPending] = useState(false)
+  const openSettings = useRef(false)
   if (!user) return null
-  return <ToolbarPopover label="User profile" triggerClass="profile-trigger" panelClass="profile-popover"
-    triggerContent={<><span className="profile-avatar"><Icon name="user" size={18} /></span>
-      <span className="profile-name">{user.name}</span><Icon name="down" size={13} /></>}>
-    {close => <>
-      <strong>{user.name}</strong>
-      {user.email && <p>{user.email}</p>}
-      <div className="profile-roles">
-        <span className="popover-label">Workspace roles</span>
-        <div><ProfileRoles roles={user.roles} /></div>
+  const initials = user.name.split(/\s+/).filter(Boolean).slice(0, 2).map(part => part[0]?.toUpperCase()).join('') || <Icon name="user" size={15} />
+  return <DropdownMenu>
+    <DropdownMenuTrigger asChild>
+      <button type="button" aria-label="User profile" title="User profile"
+        className="profile-trigger flex h-8 max-w-full min-w-0 items-center gap-2 rounded-full py-0.5 pr-2.5 pl-0.5 text-[13px] font-medium outline-none transition-colors hover:bg-subtle focus-visible:ring-2 focus-visible:ring-ring/60 data-[state=open]:bg-subtle">
+        <span className="grid size-7 shrink-0 place-items-center rounded-full bg-gradient-to-br from-tone-blue-bg to-tone-purple-bg text-[11px] font-semibold text-tone-blue-fg ring-1 ring-border">{initials}</span>
+        <span className="profile-name hidden truncate lg:inline">{user.name}</span>
+        <Icon name="down" size={14} className="hidden text-muted-foreground lg:inline" />
+      </button>
+    </DropdownMenuTrigger>
+    <DropdownMenuContent align="end" className="w-64" onCloseAutoFocus={event => {
+      if (!openSettings.current) return
+      event.preventDefault()
+      openSettings.current = false
+      onSettings()
+    }}>
+      <div className="px-2 pt-1.5 pb-2">
+        <strong className="block truncate text-[13px] font-semibold">{user.name}</strong>
+        {user.email && <p className="truncate text-xs text-muted-foreground">{user.email}</p>}
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5"><span className="sr-only">Workspace roles</span><ProfileRoles roles={user.roles} /></div>
       </div>
-      <ThemePicker theme={theme} onChange={onThemeChange} />
-      <Button variant="quiet" icon="settings" aria-haspopup="dialog" onClick={() => {
-        close()
-        onSettings()
-      }}>Settings</Button>
-      <Button variant="quiet" icon="logout" disabled={pending} onClick={() => {
+      <DropdownMenuSeparator />
+      <DropdownMenuSub>
+        <DropdownMenuSubTrigger>
+          <Icon name="layers" size={16} /><span>Theme</span>
+          <span className="ml-auto text-xs text-muted-foreground">{themes.find(option => option.id === theme)?.label}</span>
+        </DropdownMenuSubTrigger>
+        <DropdownMenuSubContent className="w-44" aria-label="Choose a theme">
+          <DropdownMenuRadioGroup value={theme} onValueChange={value => onThemeChange(value as Theme)}>
+            {themes.map(option => <DropdownMenuRadioItem key={option.id} value={option.id}>
+              <span className="size-3.5 shrink-0 rounded-full ring-1 ring-border" aria-hidden="true"
+                style={{ background: `linear-gradient(135deg, ${option.background} 50%, ${option.accent} 50%)` }} />
+              {option.label}
+            </DropdownMenuRadioItem>)}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuSubContent>
+      </DropdownMenuSub>
+      <DropdownMenuItem aria-haspopup="dialog" onSelect={() => { openSettings.current = true }}>
+        <Icon name="settings" size={16} />Settings
+      </DropdownMenuItem>
+      <DropdownMenuSeparator />
+      <DropdownMenuItem disabled={pending} onSelect={() => {
         setPending(true)
         void logout().catch(() => notify({ tone: 'error', title: 'Logout failed', detail: 'Try again.' }))
           .finally(() => setPending(false))
-      }}>Logout</Button>
-    </>}
-  </ToolbarPopover>
+      }}><Icon name="logout" size={16} />Logout</DropdownMenuItem>
+    </DropdownMenuContent>
+  </DropdownMenu>
+}
+
+function NotificationsMenu({ canViewActivity, navigate }: { canViewActivity: boolean; navigate: Navigate }) {
+  const [open, setOpen] = useState(false)
+  const { notices, markRead } = useActivityNotifications()
+  const unread = notices.filter(notice => !notice.read).length
+  const alerts = notices.slice().reverse()
+  return <Popover open={open} onOpenChange={setOpen}>
+    <PopoverTrigger asChild>
+      <button type="button" aria-label={`Notifications (${unread} unread)`} title={`Notifications (${unread} unread)`}
+        className="relative grid size-8 place-items-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-subtle hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 data-[state=open]:bg-subtle data-[state=open]:text-foreground">
+        <Icon name="bell" size={17} />
+        {unread > 0 && <span aria-hidden="true"
+          className="absolute -top-0.5 -right-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-tone-red-fg px-1 text-[10px] font-semibold text-white ring-2 ring-background">{unread}</span>}
+      </button>
+    </PopoverTrigger>
+    <PopoverContent aria-label={`Notifications (${unread} unread)`} className="w-[min(380px,calc(100vw-24px))] overflow-hidden p-0">
+      <div className="flex items-center justify-between border-b border-border px-4 py-3">
+        <h2 className="text-sm font-semibold">Notifications</h2>
+        {unread > 0 && <span className="text-xs text-muted-foreground">{unread} unread</span>}
+      </div>
+      <div className="notifications max-h-[min(60vh,420px)] overflow-y-auto">
+        {alerts.length ? alerts.map(notice => {
+          const { icon, tile, label } = notificationPresentation[notice.tone]
+          const jobId = canViewActivity ? notice.jobId : undefined
+          const detailId = notice.detail ? `notification-detail-${notice.id}` : undefined
+          return <button type="button" className={notice.read ? 'notification' : 'notification notification-unread'} key={notice.id}
+            aria-label={`${notice.read ? '' : 'Unread. '}${label}: ${notice.title}. ${jobId ? 'View activity' : 'View notification'}`}
+            aria-describedby={detailId}
+            onClick={() => {
+              markRead(notice.id, !jobId)
+              setOpen(false)
+              if (jobId) navigate('/activities?' + new URLSearchParams({ job: jobId }))
+            }}>
+            <span className={`icon-tile ${tile}`}><Icon name={icon} size={14} /></span>
+            <span className="notification-text"><strong>{notice.title}</strong>
+              {notice.detail && <small id={detailId}>{notice.detail}</small>}</span>
+            <Icon name={jobId ? 'chevron' : 'external'} size={14} />
+          </button>
+        }) : <div className="flex flex-col items-center gap-2 px-4 py-10 text-center">
+          <span className="grid size-9 place-items-center rounded-full bg-subtle text-muted-foreground"><Icon name="bell" size={16} /></span>
+          <p className="text-[13px] text-muted-foreground">No notifications yet.</p>
+        </div>}
+      </div>
+    </PopoverContent>
+  </Popover>
 }
 
 export function Topbar({ title, pages, navigate, theme, onThemeChange, canViewActivity, project, projects, onProjectSwitch }: {
@@ -261,47 +273,38 @@ export function Topbar({ title, pages, navigate, theme, onThemeChange, canViewAc
 }) {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const jobHistory = useTransferJobs(canViewActivity)
-  const { notices, markRead, syncJobs } = useActivityNotifications()
+  const { syncJobs } = useActivityNotifications()
   useEffect(() => {
     if (canViewActivity && jobHistory.data) syncJobs(jobHistory.data)
   }, [canViewActivity, jobHistory.data, syncJobs])
   const jobs = canViewActivity ? jobHistory.data ?? [] : []
-  const unread = notices.filter(notice => !notice.read).length
-  const alerts = notices.slice().reverse()
-  return <><header className="topbar">
-    <nav className="topbar-path" aria-label="Breadcrumb">
-      <span title={project.name}>{project.name}</span><Icon name="chevron" size={14} />
-      <strong aria-current="page">{title}</strong>
+  return <><header className="topbar sticky top-0 z-20 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-2 border-b border-border bg-background/85 px-4 py-2 backdrop-blur-md supports-[backdrop-filter]:bg-background/70 sm:px-6 md:h-14 md:grid-cols-[minmax(120px,1fr)_minmax(0,2.2fr)_auto] md:gap-x-4 md:py-0 lg:px-8">
+    <nav className="flex min-w-0 items-center gap-1.5 text-[13px] whitespace-nowrap text-muted-foreground" aria-label="Breadcrumb">
+      <span className="truncate" title={project.name}>{project.name}</span>
+      <span aria-hidden="true" className="text-border">/</span>
+      <strong className="shrink-0 font-medium text-foreground" aria-current="page">{title}</strong>
     </nav>
-    <GlobalSearch pages={pages} navigate={navigate} jobs={jobs} />
-    <select className="topbar-project" aria-label="Active project" title={project.name} value={project.id}
-      onChange={event => onProjectSwitch(event.target.value)}>
-      {projects.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-    </select>
-    <div className="topbar-actions">
-      <ToolbarPopover label={`Notifications (${unread} unread)`} triggerClass="alerts-trigger" panelClass="alerts-popover"
-        triggerContent={<><Icon name="bell" size={19} />{unread > 0 && <span className="alerts-badge" aria-hidden="true">{unread}</span>}</>}>
-        {close => <><h2>Notifications</h2><div className="notifications">
-          {alerts.length ? alerts.map(notice => {
-            const { icon, tile, label } = notificationPresentation[notice.tone]
-            const jobId = canViewActivity ? notice.jobId : undefined
-            const detailId = notice.detail ? `notification-detail-${notice.id}` : undefined
-            return <button type="button" className={notice.read ? 'notification' : 'notification notification-unread'} key={notice.id}
-              aria-label={`${notice.read ? '' : 'Unread. '}${label}: ${notice.title}. ${jobId ? 'View activity' : 'View notification'}`}
-              aria-describedby={detailId}
-              onClick={() => {
-                markRead(notice.id, !jobId)
-                close()
-                if (jobId) navigate('/activities?' + new URLSearchParams({ job: jobId }))
-              }}>
-              <span className={`icon-tile ${tile}`}><Icon name={icon} size={16} /></span>
-              <span className="notification-text"><strong>{notice.title}</strong>
-                {notice.detail && <small id={detailId}>{notice.detail}</small>}</span>
-              <Icon name={jobId ? 'chevron' : 'external'} size={14} />
-            </button>
-          }) : <p className="empty compact">No notifications yet.</p>}
-        </div></>}
-      </ToolbarPopover>
+    <div className="col-span-2 row-start-2 md:col-span-1 md:row-start-auto md:mx-auto md:w-full md:max-w-[560px]">
+      <GlobalSearch pages={pages} navigate={navigate} jobs={jobs} />
+    </div>
+    <div className="col-start-2 row-start-1 flex min-w-0 items-center justify-end gap-1.5 md:col-start-auto md:row-start-auto">
+      <Select value={project.id} onValueChange={onProjectSwitch}>
+        <SelectTrigger aria-label="Active project" title={project.name} className="topbar-project mr-1 w-[min(180px,38vw)]">
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="grid size-4 shrink-0 place-items-center rounded bg-primary text-[9px] font-semibold text-primary-foreground" aria-hidden="true">
+              {project.name.trim().charAt(0).toUpperCase()}
+            </span>
+            <SelectValue />
+          </span>
+        </SelectTrigger>
+        <SelectContent align="end">
+          <SelectGroup>
+            <SelectLabel>Projects</SelectLabel>
+            {projects.map(item => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}
+          </SelectGroup>
+        </SelectContent>
+      </Select>
+      <NotificationsMenu canViewActivity={canViewActivity} navigate={navigate} />
       <ProfileMenu theme={theme} onThemeChange={onThemeChange} onSettings={() => setSettingsOpen(true)} />
     </div>
   </header>

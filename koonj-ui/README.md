@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/Tailwind%20CSS-4-06B6D4.svg" alt="Tailwind CSS 4" />
 </p>
 
-The web console for **Koonj**, developed and maintained by [Apps That Matter](https://www.appsthatmatter.uk). Built with React 19, TypeScript, Vite, TanStack Query, and Tailwind CSS, and served via Nginx in production.
+The web console for **Koonj**, developed and maintained by [Apps That Matter](https://www.appsthatmatter.uk). Built with React 19, TypeScript, Vite, TanStack Query and Table, Radix UI primitives, and Tailwind CSS, and served via Nginx in production.
 
 ---
 
@@ -72,7 +72,8 @@ The dashboard totals, folder tree, and job history use the paginated API, and Ex
 
 ## Source Layout
 
-- `src/app/` — Console shell, route selection, application providers, and global styles
+- `src/app/` — Console shell, route selection, application providers, and global styles (`styles.css` holds the theme tokens)
+- `src/components/ui/` — shadcn-style components built on Radix UI (dropdown menu, popover, select, tooltip) and the TanStack Table `DataTable`
 - `src/modules/` — Home, Catalog, Activity, and Storage pages and feature-specific components
 - `src/auth/` — Keycloak adapter, authentication context, welcome gate, and account controls
 - `src/api/` — Axios client, backend DTOs, services, React Query hooks, and contract tests
