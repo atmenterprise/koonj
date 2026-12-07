@@ -4,11 +4,15 @@ import { NotificationPopup } from '../shared/notifications/NotificationPopup'
 import { ApiPageState } from '../shared/ui/ApiPageState'
 import { Button } from '../shared/ui/primitives'
 import { useAuth } from './AuthProvider'
+import { configuredProviders, type SocialProvider } from './keycloak'
+
+const providerLabels: Record<SocialProvider, string> = { google: 'Continue with Google', github: 'Continue with GitHub' }
 
 export function AuthGate({ children }: { children: ReactNode }) {
   const auth = useAuth()
   const { notify } = useActivityNotifications()
   const [redirecting, setRedirecting] = useState(false)
+  const providers = configuredProviders()
   const unavailable = auth.status === 'error'
   const issue = unavailable ? 'Sign-in service unavailable' : null
   const lastIssue = useRef<string | null>(null)
@@ -50,13 +54,13 @@ export function AuthGate({ children }: { children: ReactNode }) {
               <Button size="lg" disabled={redirecting} onClick={() => void redirect(auth.register)}>Create Account</Button>
             </>}
       </div>
-      {auth.status === 'anonymous' && <>
+      {auth.status === 'anonymous' && providers.length > 0 && <>
         <div className="my-6 flex items-center gap-3 text-xs text-muted-foreground" role="separator">
           <span className="h-px flex-1 bg-border" />or<span className="h-px flex-1 bg-border" />
         </div>
-        <div className="grid gap-2 sm:grid-cols-2">
-          <Button size="lg" disabled={redirecting} onClick={() => void redirect(() => auth.loginWithProvider('google'))}>Continue with Google</Button>
-          <Button size="lg" disabled={redirecting} onClick={() => void redirect(() => auth.loginWithProvider('github'))}>Continue with GitHub</Button>
+        <div className={providers.length > 1 ? 'grid gap-2 sm:grid-cols-2' : 'grid gap-2'}>
+          {providers.map(provider => <Button key={provider} size="lg" disabled={redirecting}
+            onClick={() => void redirect(() => auth.loginWithProvider(provider))}>{providerLabels[provider]}</Button>)}
         </div>
       </>}
     </section>

@@ -6,7 +6,8 @@ import {
   type NotificationRule, type RuleSettings, type Thresholds,
 } from '../../api/services/notificationService'
 import { ApiPageState } from '../../shared/ui/ApiPageState'
-import { Badge, Button, time } from '../../shared/ui/primitives'
+import { Badge, Button, Icon, time } from '../../shared/ui/primitives'
+import { Card, EmptyState } from '../../shared/ui/layout'
 
 const keys = ['notification-admin'] as const
 const eventTypes = Object.keys(notificationEvents) as NotificationEvent[]
@@ -237,12 +238,13 @@ export function NotificationSettings() {
   if (!channels.data || !rules.data) return <ApiPageState loadingLabel="Loading notification settings" error={channels.error ?? rules.error ?? undefined}
     retry={() => { void channels.refetch(); void rules.refetch() }} retrying={channels.isFetching || rules.isFetching} />
   const savedChannels = channels.data
-  return <div className="admin-stack">
-    <section className="panel admin-group">
-      <div className="panel-heading"><h2>Notification channels</h2><Button onClick={() => setChannelEditor('new')}>Add channel</Button></div>
+  return <>
+    <Card title="Channels" description="Email, Slack, Teams and webhook destinations for alerts."
+      actions={<Button size="sm" icon="plus" onClick={() => setChannelEditor('new')}>Add channel</Button>}>
       {test.error && <p role="alert">{test.error.message}</p>}
       {test.isSuccess && <p className="admin-notice" role="status">Test queued. Check delivery history for the result.</p>}
       {savedChannels.length ? <ul className="admin-endpoints">{savedChannels.map(channel => <li key={channel.id}>
+        <span className="icon-tile neutral"><Icon name={channel.type === 'EMAIL' ? 'mail' : 'bell'} size={15} /></span>
         <div className="admin-endpoint-label"><strong>{channel.name}</strong><small>{channelTypes[channel.type]}</small></div>
         <Badge tone={channel.enabled ? 'green' : 'neutral'}>{channel.enabled ? 'Enabled' : 'Disabled'}</Badge>
         <div className="row-actions">
@@ -252,13 +254,14 @@ export function NotificationSettings() {
             if (window.confirm('Delete this channel and remove it from alert rules?')) remove.mutate({ kind: 'channels', id: channel.id })
           }}>Delete</Button>
         </div>
-      </li>)}</ul> : <p>No channels configured.</p>}
+      </li>)}</ul> : <EmptyState icon="bell" title="No channels yet" className="py-6">Add a channel to start delivering alerts.</EmptyState>}
       {channelEditor && <ChannelEditor key={channelEditor} channel={savedChannels.find(channel => channel.id === channelEditor)}
         close={() => setChannelEditor(null)} />}
-    </section>
-    <section className="panel admin-group">
-      <div className="panel-heading"><h2>Alert rules</h2><Button onClick={() => setRuleEditor('new')}>Add rule</Button></div>
+    </Card>
+    <Card title="Alert rules" description="Choose which events notify which channels."
+      actions={<Button size="sm" icon="plus" onClick={() => setRuleEditor('new')}>Add rule</Button>}>
       {rules.data.length ? <ul className="admin-endpoints">{rules.data.map(rule => <li key={rule.id}>
+        <span className="icon-tile neutral"><Icon name="bolt" size={15} /></span>
         <div className="admin-endpoint-label"><strong>{notificationEvents[rule.eventType]}</strong>
           <small>{savedChannels.filter(channel => rule.channelIds.includes(channel.id)).map(channel => channel.name).join(', ') || 'No channels assigned'}</small>
         </div>
@@ -269,11 +272,11 @@ export function NotificationSettings() {
             if (window.confirm('Delete this alert rule?')) remove.mutate({ kind: 'rules', id: rule.id })
           }}>Delete</Button>
         </div>
-      </li>)}</ul> : <p>No alert rules configured.</p>}
+      </li>)}</ul> : <EmptyState icon="bolt" title="No alert rules yet" className="py-6">Rules route events such as failed jobs or quota warnings to your channels.</EmptyState>}
       {ruleEditor && <RuleEditor key={ruleEditor} channels={savedChannels} rule={rules.data.find(rule => rule.id === ruleEditor)}
         close={() => setRuleEditor(null)} />}
-    </section>
-    {remove.error && <p role="alert">{remove.error.message}</p>}
+    </Card>
+    {remove.error && <p role="alert" className="text-[13px] text-error">{remove.error.message}</p>}
     <DeliveryAudit channels={savedChannels} />
-  </div>
+  </>
 }

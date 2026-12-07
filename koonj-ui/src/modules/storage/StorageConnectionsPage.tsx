@@ -81,7 +81,7 @@ export function StorageConnectionsPage({ navigate }: { navigate: Navigate }) {
   return <>
     <section className="panel connection-directory" aria-labelledby="connection-directory-title">
       <div className="panel-heading connection-directory-heading">
-        <div><h2 id="connection-directory-title">Storage connections</h2>
+        <div><h2 id="connection-directory-title">All connections</h2>
           <p>{count(registered.length)} registered · {count(active)} active</p>
         </div>
         {canManage && <div className="row-actions connection-directory-actions">

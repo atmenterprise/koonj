@@ -19,6 +19,8 @@ const AdminPage = lazy(() => import('../modules/admin/AdminPage'))
 const IntegrationPage = lazy(() => import('../modules/integration/IntegrationPage'))
 const ManagementPage = lazy(() => import('../modules/management/ManagementPage'))
 const SettingsPage = lazy(() => import('../modules/settings/SettingsPage'))
+const BillingPage = lazy(() => import('../modules/billing/BillingPage'))
+const SupportPage = lazy(() => import('../modules/support/SupportPage'))
 
 import { ProjectSettings } from '../modules/admin/ProjectSettings'
 
@@ -36,7 +38,7 @@ const pages = [
   { path: '/support', title: 'Support', icon: 'support', access: [], menu: true },
   { path: '/settings', title: 'Settings', icon: 'settings', access: [], menu: true },
 ] as const
-const supportEmail = 'atmenterprise23@gmail.com'
+const shortcutLabel = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? '') ? '⌘B' : 'Ctrl+B'
 const browserLocation = () => window.location.pathname + window.location.search
 function currentLocation() {
   const location = browserLocation()
@@ -101,6 +103,25 @@ export default function Console({ project, projects, onProjectSwitch, refreshMem
     localStorage.setItem('koonj-theme', theme)
   }, [theme])
 
+  function toggleSidebar() {
+    setCollapsed(previous => {
+      localStorage.setItem('koonj-sidebar', previous ? 'expanded' : 'collapsed')
+      return !previous
+    })
+  }
+  useEffect(() => {
+    // Ctrl/⌘ + B toggles the sidebar, as in most editors; ignored while typing.
+    function onKey(event: KeyboardEvent) {
+      if (event.key.toLowerCase() !== 'b' || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return
+      const target = event.target as HTMLElement | null
+      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
+      event.preventDefault()
+      toggleSidebar()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
   function navigate(next: string) {
     if (next === location) return
     window.history.pushState(null, '', next)
@@ -112,18 +133,29 @@ export default function Console({ project, projects, onProjectSwitch, refreshMem
     className={cn('app-shell min-h-dvh md:grid md:grid-cols-[var(--sidebar-width)_minmax(0,1fr)]', collapsed && 'sidebar-collapsed')}>
     <a className="skip-link" href="#main-content">Skip to content</a>
     <aside className="app-sidebar relative flex flex-col border-b border-border bg-sidebar md:sticky md:top-0 md:h-dvh md:border-r md:border-b-0">
-      <a className={cn('brand flex h-14 shrink-0 items-center gap-2.5 px-4 md:px-[18px]', collapsed && 'md:justify-center md:px-0')}
-        href="/Home" aria-label="Koonj home" onClick={event => {
-          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
-          event.preventDefault()
-          navigate('/Home')
-        }}>
-        <span className="size-7 shrink-0 bg-[url('/img/koonj-mark.svg')] bg-contain bg-center bg-no-repeat" aria-hidden="true" />
-        <span className={cn('grid leading-tight', collapsed && 'md:hidden')}>
-          <strong className="text-[15px] font-semibold tracking-tight">Koonj</strong>
-          <small className="text-[11px] text-muted-foreground">Storage Explorer</small>
-        </span>
-      </a>
+      <div className={cn('group/brand relative flex h-14 shrink-0 items-center gap-1 px-3 md:px-3', collapsed && 'md:justify-center md:px-0')}>
+        <a className={cn('brand flex min-w-0 flex-1 items-center gap-2.5 rounded-md px-1 py-1 transition-opacity',
+          collapsed && 'md:flex-none md:group-hover/brand:opacity-0 md:group-has-[button:focus-visible]/brand:opacity-0')}
+          href="/Home" aria-label="Koonj home" onClick={event => {
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
+            event.preventDefault()
+            navigate('/Home')
+          }}>
+          <span className="size-7 shrink-0 bg-[url('/img/koonj-mark.svg')] bg-contain bg-center bg-no-repeat" aria-hidden="true" />
+          <span className={cn('grid min-w-0 leading-tight', collapsed && 'md:hidden')}>
+            <strong className="text-[15px] font-semibold tracking-tight">Koonj</strong>
+            <small className="truncate text-[11px] text-muted-foreground">Storage Explorer</small>
+          </span>
+        </a>
+        <Tooltip content={<span className="flex items-center gap-2">{collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          <kbd className="rounded border border-current/30 px-1 font-sans text-[10px] opacity-80">{shortcutLabel}</kbd></span>} side="right">
+          <Button icon="sidebar" variant="quiet" size="icon" aria-expanded={!collapsed} aria-controls="main-navigation"
+            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} onClick={toggleSidebar}
+            className={cn('hidden md:inline-flex', collapsed
+              ? 'md:absolute md:inset-0 md:m-auto md:opacity-0 md:group-hover/brand:opacity-100 md:focus-visible:opacity-100'
+              : 'text-muted-foreground')} />
+        </Tooltip>
+      </div>
       <div className="min-h-0 overflow-y-auto px-3 pb-2 md:flex-1 md:pt-3 md:pb-3">
         <p className={cn('mb-1.5 hidden px-2 text-[11px] font-medium text-muted-foreground md:block', collapsed && 'md:hidden')}>Workspace</p>
         <nav id="main-navigation" aria-label="Main navigation" className="flex flex-wrap gap-1 md:grid md:gap-0.5">
@@ -147,17 +179,8 @@ export default function Console({ project, projects, onProjectSwitch, refreshMem
           </Fragment>)}
         </nav>
       </div>
-      <div className={cn('hidden shrink-0 flex-col gap-1.5 border-t border-border p-2 md:flex', collapsed && 'items-center')}>
+      <div className={cn('hidden shrink-0 border-t border-border p-2 md:block', collapsed && 'md:flex md:justify-center')}>
         <ProfileMenu variant="sidebar" collapsed={collapsed} theme={theme} onThemeChange={setTheme} navigate={navigate} />
-        <div className={cn('flex items-center px-1.5', collapsed ? 'justify-center' : 'justify-end')}>
-          <Tooltip content={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} disabled={!collapsed}>
-            <Button className="icon-button hidden md:inline-flex" icon="sidebar" variant="quiet" aria-expanded={!collapsed}
-              aria-controls="main-navigation" aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} onClick={() => {
-                localStorage.setItem('koonj-sidebar', collapsed ? 'expanded' : 'collapsed')
-                setCollapsed(!collapsed)
-              }} />
-          </Tooltip>
-        </div>
       </div>
     </aside>
     <div className="app-body flex min-w-0 flex-col">
@@ -172,7 +195,8 @@ export default function Console({ project, projects, onProjectSwitch, refreshMem
           : page.path === '/integration' ? <Suspense fallback={<LoadingRows label="Loading integrations" />}>
             <IntegrationPage section={params.get('section')} navigate={navigate} projectId={project.id} />
           </Suspense>
-          : page.path === '/projects' ? <ProjectSettings projectCount={projects.length} canConfigureChannels={hasRole('KOONJ_ADMIN')} project={project} refreshMemberships={refreshMemberships} />
+          : page.path === '/projects' ? <ProjectSettings projectCount={projects.length} canConfigureChannels={hasRole('KOONJ_ADMIN')} project={project}
+            refreshMemberships={refreshMemberships} projects={projects} onProjectSwitch={onProjectSwitch} />
           : page.path === '/admin' ? <Suspense fallback={<LoadingRows label="Loading administration" />}>
             <AdminPage section={params.get('section')} navigate={navigate} />
           </Suspense>
@@ -185,17 +209,13 @@ export default function Console({ project, projects, onProjectSwitch, refreshMem
           : page.path === '/settings' ? <Suspense fallback={<LoadingRows label="Loading settings" />}>
             <SettingsPage section={params.get('section')} navigate={navigate} />
           </Suspense>
-          : page.path === '/billing' ? <>
-            <div className="page-heading"><h1>Billing</h1></div>
-            <section className="panel admin-group">
-              <div className="panel-heading"><h2>Free</h2></div>
-            </section>
-          </> : page.path === '/support' ? <>
-            <div className="page-heading"><h1>Support</h1></div>
-            <section className="panel admin-group">
-              <a className="support-email" href={`mailto:${supportEmail}`}>{supportEmail}</a>
-            </section>
-          </> : user?.roles.length ? <DashboardPage navigate={navigate} />
+          : page.path === '/billing' ? <Suspense fallback={<LoadingRows label="Loading billing" />}>
+            <BillingPage />
+          </Suspense>
+          : page.path === '/support' ? <Suspense fallback={<LoadingRows label="Loading support" />}>
+            <SupportPage navigate={navigate} projectId={project.id} />
+          </Suspense>
+          : user?.roles.length ? <DashboardPage navigate={navigate} project={project} />
           : <ProjectSettings projectCount={projects.length} canConfigureChannels={hasRole('KOONJ_ADMIN')} project={project} refreshMemberships={refreshMemberships} />}
       </main>
     </div>

@@ -2,7 +2,7 @@ import type { ButtonHTMLAttributes, ReactNode } from 'react'
 import {
   Activity, ArrowDown, ArrowRight, ArrowUp, ArrowUpDown, ArrowUpRight, Bell, BriefcaseBusiness, Check, ChevronDown, ChevronRight, Clock, Cloud, CreditCard, Download,
   CornerLeftUp, File, FileArchive, FileAudio, FileCode, FileImage, FileSpreadsheet, FileText, FileVideo, Files, Film, Filter, Folder, FolderOpen, HardDrive, Headset, Home, Info, Layers, Link2, LogOut, Maximize2, Menu, Minimize2, PanelLeft, Pause,
-  BookOpen, Columns3, Keyboard, PanelRight, Play, RotateCw, ScanLine, Search, Server, SlidersHorizontal, Square, Star, TriangleAlert, Upload, User, X, Zap, type LucideIcon,
+  BookOpen, Bot, CircleCheck, Circle, Code2, Columns3, Copy, Ellipsis, KeyRound, Keyboard, Mail, PanelRight, Pencil, Play, Plus, RotateCw, ScanLine, Search, Server, ShieldCheck, SlidersHorizontal, Sparkles, Square, Star, Thermometer, Trash2, TriangleAlert, Upload, User, Users, X, Zap, type LucideIcon,
 } from 'lucide-react'
 import { cva, type VariantProps } from 'class-variance-authority'
 import { cn } from '../../lib/utils'
@@ -66,6 +66,21 @@ const icons = {
   fileArchive: FileArchive,
   fileCode: FileCode,
   fileSpreadsheet: FileSpreadsheet,
+  bot: Bot,
+  done: CircleCheck,
+  todo: Circle,
+  code: Code2,
+  copy: Copy,
+  more: Ellipsis,
+  key: KeyRound,
+  mail: Mail,
+  edit: Pencil,
+  plus: Plus,
+  shield: ShieldCheck,
+  sparkles: Sparkles,
+  thermometer: Thermometer,
+  trash: Trash2,
+  users: Users,
 } satisfies Record<string, LucideIcon>
 export type IconName = keyof typeof icons
 
@@ -159,6 +174,16 @@ const timeFormat = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '
 export const count = (value: number) => counts.format(value)
 export const date = (value: string | number) => dateFormat.format(new Date(value))
 export const time = (value: string | number) => timeFormat.format(new Date(value)) + ' UTC'
+const relativeUnits = [['year', 31_536_000], ['month', 2_592_000], ['week', 604_800], ['day', 86_400], ['hour', 3600], ['minute', 60]] as const
+const relativeFormat = new Intl.RelativeTimeFormat('en-GB', { numeric: 'auto', style: 'short' })
+/** "3 min ago", "yesterday", "just now": for feeds where the absolute time sits in a tooltip. */
+export function relativeTime(value: string | number, now = Date.now()) {
+  const seconds = Math.round((new Date(value).getTime() - now) / 1000)
+  for (const [unit, size] of relativeUnits) {
+    if (Math.abs(seconds) >= size) return relativeFormat.format(Math.trunc(seconds / size), unit)
+  }
+  return 'just now'
+}
 export const percent = (done: number, total: number) => total ? Math.min(100, done * 100 / total) : 0
 export { bytes } from '../format'
 export const duration = (seconds: number) => seconds >= 3600

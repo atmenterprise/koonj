@@ -38,3 +38,7 @@ export function SelectItem({ className, children, ...props }: ComponentProps<typ
     <SelectPrimitive.ItemIndicator className="absolute right-2 flex items-center"><Check className="size-4" /></SelectPrimitive.ItemIndicator>
   </SelectPrimitive.Item>
 }
+
+export function SelectSeparator({ className, ...props }: ComponentProps<typeof SelectPrimitive.Separator>) {
+  return <SelectPrimitive.Separator className={cn('-mx-1 my-1 h-px bg-border', className)} {...props} />
+}

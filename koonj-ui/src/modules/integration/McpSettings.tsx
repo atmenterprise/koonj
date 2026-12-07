@@ -3,8 +3,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { projectHeader } from '../../api/client'
 import { mcpService, mcpUrl, testMcpConnection, type CreatedToken, type PersonalAccessToken } from '../../api/services/mcpService'
 import { ApiPageState } from '../../shared/ui/ApiPageState'
-import { Dialog } from '../../shared/ui/feedback'
-import { Badge, Button, date, time } from '../../shared/ui/primitives'
+import { Dialog, LoadingRows } from '../../shared/ui/feedback'
+import { Card, CopyField, EmptyState } from '../../shared/ui/layout'
+import { Badge, Button, Icon, date, time } from '../../shared/ui/primitives'
 
 const clients = [
   { id: 'claude', label: 'Claude Desktop' },
@@ -161,81 +162,88 @@ export function McpSettings({ projectId }: { projectId: string }) {
     : reachable.data ? 'Reachable · PAT required' : 'Unreachable'
   const snippet = configuration(selected, projectId, bridge, node, generated?.token)
 
-  return <div className="admin-stack">
-    <section className="panel admin-group">
-      <div className="panel-heading"><div><h2>MCP &amp; AI Assistant</h2>
-        <p>Connect AI assistants to this project through Koonj’s MCP endpoint.</p></div>
-        <Badge tone={testing || reachable.isFetching ? 'neutral' : !testError && (testResult || reachable.data) ? 'green' : 'red'} dot>
-          {reachableStatus}
-        </Badge>
-      </div>
-      <div className="mcp-actions">
-        <code>{mcpUrl().href}</code>
+  const status = testing || reachable.isFetching ? 'neutral' : !testError && (testResult || reachable.data) ? 'green' : 'red'
+  const step = (number: number, title: string) => <span className="flex items-center gap-2.5">
+    <span className="grid size-6 place-items-center rounded-full border border-border bg-surface-muted text-xs font-semibold tabular-nums">{number}</span>{title}</span>
+
+  return <>
+    <Card title="Endpoint" description="Assistants connect over Server-Sent Events. Every call is checked against the token owner’s permissions."
+      actions={<Badge tone={status} dot>{reachableStatus}</Badge>}>
+      <div className="flex flex-wrap items-center gap-2">
+        <CopyField value={mcpUrl().href} label="MCP endpoint URL" className="min-w-[240px] flex-1" />
         <Button icon="bolt" disabled={testing || reachable.isFetching} onClick={() => void liveTest()}>
           {generated ? 'Test connection' : 'Check endpoint'}
         </Button>
       </div>
-      {testError && <p className="ops-error" role="alert">{testError}</p>}
-      <h3 className="mcp-subheading">{testResult ? 'Tools available to this token' : 'Tool permissions for your account'}</h3>
+      {testError && <p className="mt-3 text-[13px] text-error" role="alert">{testError}</p>}
+      <h3 className="mt-5 mb-2 text-[13px] font-semibold">{testResult ? 'Tools available to this token' : 'Tool permissions for your account'}</h3>
       {permissions.isError ? <ApiPageState error={permissions.error} loadingLabel="Loading MCP tools"
         retry={() => void permissions.refetch()} retrying={permissions.isFetching} />
-        : permissions.isPending ? <p role="status">Loading MCP tools…</p>
-        : <ul className="mcp-tools">{permissions.data.map(tool => {
+        : permissions.isPending ? <LoadingRows label="Loading MCP tools" />
+        : <ul className="grid gap-2 sm:grid-cols-2">{permissions.data.map(tool => {
           const available = testResult?.has(tool.name) ?? tool.available
-          return <li key={tool.name} title={tool.description}><code>{tool.name}</code>
-            <Badge tone={available ? 'green' : 'neutral'}>{available ? 'Available' : tool.permission}</Badge></li>
+          return <li key={tool.name} title={tool.description}
+            className="flex min-w-0 items-center justify-between gap-2 rounded-md border border-border px-3 py-2">
+            <span className="flex min-w-0 items-center gap-2">
+              <Icon name={available ? 'done' : 'todo'} size={14} className={available ? 'text-positive' : 'text-muted-foreground'} />
+              <code className="truncate text-xs">{tool.name}</code></span>
+            <Badge tone={available ? 'green' : 'neutral'}>{available ? 'Available' : tool.permission}</Badge>
+          </li>
         })}</ul>}
-    </section>
+    </Card>
 
-    <section className="panel admin-group">
-      <div className="panel-heading"><div><h2>Personal Access Tokens</h2>
-        <p>Each token is bound to this project and inherits your roles when created.</p></div>
-        <Button variant="primary" icon="user" onClick={() => {
-          clearGenerated()
-          setGenerationError(undefined)
-          setGenerating(true)
-        }}>Generate New Token</Button>
-      </div>
+    <Card title={step(1, 'Personal access tokens')} description="Each token is bound to this project and inherits your roles when created." flush
+      actions={<Button variant="primary" icon="plus" onClick={() => {
+        clearGenerated()
+        setGenerationError(undefined)
+        setGenerating(true)
+      }}>Generate token</Button>}>
       {tokens.isError ? <ApiPageState error={tokens.error} loadingLabel="Loading personal access tokens"
         retry={() => void tokens.refetch()} retrying={tokens.isFetching} />
-        : tokens.isPending ? <p role="status">Loading tokens…</p>
-        : tokens.data.length ? <div className="table-scroll mcp-token-table"><table aria-label="Active personal access tokens">
+        : tokens.isPending ? <LoadingRows label="Loading tokens" />
+        : tokens.data.length ? <div className="overflow-x-auto"><table className="data-table" aria-label="Active personal access tokens">
           <thead><tr><th scope="col">Name</th><th scope="col">Created</th><th scope="col">Last used</th>
-            <th scope="col">Expiration</th><th scope="col">Action</th></tr></thead>
+            <th scope="col">Expires</th><th scope="col"><span className="sr-only">Action</span></th></tr></thead>
           <tbody>{tokens.data.map(token => <tr key={token.id}>
-            <td><strong>{token.name}</strong><br /><code>{token.tokenPrefix}…</code></td>
-            <td>{timestamp(token.createdAt)}</td><td>{timestamp(token.lastUsedAt)}</td><td>{timestamp(token.expiresAt)}</td>
-            <td><Button aria-label={`Revoke ${token.name}`} onClick={() => { revoke.reset(); setRevoking(token) }}>Revoke</Button></td>
+            <th scope="row"><span className="flex items-center gap-2.5"><Icon name="key" size={14} className="text-muted-foreground" />
+              <span className="grid"><span className="font-medium">{token.name}</span><code className="text-[11px] text-muted-foreground">{token.tokenPrefix}…</code></span></span></th>
+            <td className="whitespace-nowrap text-muted-foreground">{timestamp(token.createdAt)}</td>
+            <td className="whitespace-nowrap text-muted-foreground">{timestamp(token.lastUsedAt)}</td>
+            <td className="whitespace-nowrap text-muted-foreground">{timestamp(token.expiresAt)}</td>
+            <td className="text-right"><Button size="sm" variant="danger" aria-label={`Revoke ${token.name}`} onClick={() => { revoke.reset(); setRevoking(token) }}>Revoke</Button></td>
           </tr>)}</tbody>
-        </table></div> : <p className="empty compact">No active tokens in this project.</p>}
-    </section>
+        </table></div> : <EmptyState icon="key" title="No active tokens">Generate a token to connect an assistant to this project.</EmptyState>}
+    </Card>
 
-    <section className="panel admin-group">
-      <div className="panel-heading"><div><h2>Client configuration</h2>
-        <p>{generated ? 'This configuration contains your new token. Keep the file private.' : 'Generate a token to fill in the configuration for this project.'}</p></div>
-        {generated && <Button onClick={clearGenerated}>Clear token from screen</Button>}
-      </div>
-      <div className="filters" role="group" aria-label="MCP clients">
+    <Card title={step(2, 'Configure your client')}
+      description={generated ? 'This configuration contains your new token. Keep the file private.' : 'Generate a token to fill in the configuration for this project.'}
+      actions={generated && <Button size="sm" onClick={clearGenerated}>Clear token from screen</Button>}>
+      <div className="inspector-tabs mb-4" role="group" aria-label="MCP clients">
         {clients.map(option => <button key={option.id} type="button" aria-pressed={selected === option.id}
+          className="text-[13px] font-medium text-muted-foreground aria-pressed:text-foreground aria-pressed:shadow-[inset_0_-2px_0_var(--ink)]"
           onClick={() => { setSelected(option.id); setCopyStatus('') }}>{option.label}</button>)}
       </div>
-      <p className="mcp-instructions">{instructions[selected]}</p>
-      {selected === 'claude' && <div className="mcp-paths">
-        <label>Node executable<input value={node} onChange={event => setNode(event.target.value)} placeholder="/absolute/path/to/node" /></label>
-        <label>Bridge script<input value={bridge} onChange={event => setBridge(event.target.value)} placeholder="/absolute/path/to/mcp-bridge.mjs" /></label>
+      <p className="mb-3 text-[13px] leading-relaxed text-muted-foreground">{instructions[selected]}</p>
+      {selected === 'claude' && <div className="mb-3 grid gap-3 sm:grid-cols-2">
+        <label className="grid gap-1.5 text-[13px] font-medium">Node executable<input className="h-9 px-3" value={node} onChange={event => setNode(event.target.value)} placeholder="/absolute/path/to/node" /></label>
+        <label className="grid gap-1.5 text-[13px] font-medium">Bridge script<input className="h-9 px-3" value={bridge} onChange={event => setBridge(event.target.value)} placeholder="/absolute/path/to/mcp-bridge.mjs" /></label>
       </div>}
-      <pre className="mcp-code"><code>{snippet}</code></pre>
-      <div className="mcp-actions">
-        <Button icon="files" onClick={() => void copy(snippet)}>Copy configuration</Button>
-        <span role="status">{!generating && copyStatus}</span>
+      <div className="relative">
+        <pre className="max-h-[360px] overflow-auto rounded-lg border border-border bg-surface-muted px-4 py-3 pr-28 text-xs leading-relaxed"><code>{snippet}</code></pre>
+        <Button size="sm" icon="copy" className="absolute top-2 right-2" onClick={() => void copy(snippet)}>Copy</Button>
       </div>
-    </section>
+      <span role="status" className="mt-2 block text-xs text-muted-foreground">{!generating && copyStatus}</span>
+    </Card>
+
+    <Card title={step(3, 'Test the connection')} description="With a freshly generated token on screen, run a live test to list the tools the assistant will see."
+      footer={<><span>{testResult ? `${testResult.size} tools reachable with this token.` : generated ? 'Ready to test.' : 'Generate a token first.'}</span>
+        <Button icon="bolt" disabled={!generated || testing} onClick={() => void liveTest()}>{testing ? 'Testing…' : 'Run live test'}</Button></>} />
 
     {generating && <Dialog title={generated ? 'Token generated' : 'Generate New Token'}
       onClose={() => { if (!pending) { setGenerating(false); setCopyStatus('') } }}>
       {generated ? <>
         <div className="dialog-body"><p>Copy this token or a client configuration before leaving this page. Koonj only reveals the secret when it is created.</p>
-          <code className="mcp-secret">{generated.token}</code><span role="status">{copyStatus}</span></div>
+          <code className="mcp-secret block rounded-md border border-border bg-surface-muted p-3 text-xs">{generated.token}</code><span role="status">{copyStatus}</span></div>
         <div className="dialog-footer">
           <Button icon="files" disabled={secretCopied} onClick={() => void copy(generated.token, true)}>{secretCopied ? 'Copied' : 'Copy token'}</Button>
           <Button variant="primary" onClick={() => { setGenerating(false); setCopyStatus('') }}>Done</Button>
@@ -261,5 +269,5 @@ export function McpSettings({ projectId }: { projectId: string }) {
         <Button variant="danger" onClick={() => revoke.mutate(revoking.id)} disabled={revoke.isPending}>Revoke token</Button>
       </div>
     </Dialog>}
-  </div>
+  </>
 }

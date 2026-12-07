@@ -1,181 +1,240 @@
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import { useQueries } from '@tanstack/react-query'
 import { createColumnHelper, tableFeatures, useTable } from '@tanstack/react-table'
 import { DataTable } from '../../components/ui/data-table'
+import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from '../../components/ui/select'
 import type { StorageLocationStatusDTO } from '../../api/types'
 import { connectionStatusOptions, useStorageLocations, useStorageUsage, useTransferJobs } from '../../api/hooks/queries'
 import { usePermissions } from '../../auth/WorkspacePermissions'
 import { isActiveJob, isObjectStorage } from '../../api/mappers'
+import { cn } from '../../lib/utils'
 import { ApiPageState } from '../../shared/ui/ApiPageState'
-import { Icon, Metric, bytes, count, percent, storageName } from '../../shared/ui/primitives'
+import { Card, CopyField, EmptyState, PageHeader, StatStrip, toneSoft } from '../../shared/ui/layout'
+import { Badge, Button, Icon, bytes, count, percent, storageName } from '../../shared/ui/primitives'
 import { ConnectionStatus, currentCapacity, providers, roles, type ConnectionProbe } from './StorageConnectivity'
 import { currency, monthlySavings, savingsRate, summarizeUsage, type LocationUsage } from './storageUsage'
 
 const noLocations: StorageLocationStatusDTO[] = []
 const features = tableFeatures({})
 const column = createColumnHelper<typeof features, StorageLocationStatusDTO>()
+const all = 'all'
 
-export default function StorageStatusPage() {
-  const { can } = usePermissions()
-  const connections = useStorageLocations()
-  const usage = useStorageUsage()
-  const [locationId, setLocationId] = useState('')
-  const locationSelect = useRef<HTMLSelectElement>(null)
-  const locations = connections.data ?? noLocations
-  const probes = useQueries({ queries: locations.map(connection => connectionStatusOptions(connection.id, connection.active)) })
-  const probeById = new Map(locations.map((connection, index) => [connection.id, probes[index]]))
-  const summary = usage.data ? summarizeUsage(locations, usage.data) : undefined
-  const selected = summary?.locations.get(locationId)
-  const selectedConnection = locations.find(connection => connection.id === locationId)
-  const scope = selectedConnection?.id ?? ''
-  const failure = connections.error ?? usage.error
-  const columns = column.columns([
-    column.display({ id: 'location', header: 'Location', meta: { rowHeader: true }, cell: ({ row: { original: connection } }) => <>
-      <button className="text-button" aria-pressed={connection.id === scope}
-        onClick={() => { setLocationId(connection.id); locationSelect.current?.focus() }}>{connection.name}</button>
-      <span>{providers[connection.providerType]} · {roles[connection.role]}</span>
-    </> }),
-    column.display({ id: 'connectivity', header: 'Connectivity', cell: ({ row: { original: connection } }) =>
-      <ConnectionStatus connection={connection} probe={probeById.get(connection.id)} /> }),
-    column.display({ id: 'usage', header: 'Cataloged usage', cell: ({ row: { original: connection } }) => {
-      const stored = summary?.locations.get(connection.id)?.stored
-      return stored ? <>{bytes(stored.sizeBytes)}<span>{count(stored.fileCount)} {isObjectStorage(connection.providerType) ? 'objects' : 'files'}</span></> : '—'
-    } }),
-    column.display({ id: 'capacity', header: 'Available capacity', cell: ({ row: { original: connection } }) => {
-      const probe = probeById.get(connection.id)
-      const capacity = currentCapacity(connection, probe)
-      return capacity ? <>{bytes(capacity.availableBytes)}<span>of {bytes(capacity.totalBytes)}</span></>
-        : connection.active && probe?.isFetching ? 'Checking…' : 'Unavailable'
-    } }),
-  ])
-  const locationTable = useTable({ features, columns, data: locations, getRowId: connection => connection.id })
+/** Thin horizontal meter; `tone` colours the filled part. */
+function Bar({ value, label, tone = 'bg-track' }: { value: number; label: string; tone?: string }) {
+  return <div role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(value)}
+    className="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
+    <span className={cn('block h-full rounded-full', tone)} style={{ width: `${Math.min(100, value)}%` }} />
+  </div>
+}
 
-  return <>
-    <div className="page-heading"><div><h1>Storage status</h1><p>Compare capacity, cataloged usage, and estimated savings across storage locations.</p></div></div>
-    <div className="panel storage-scope">
-      <label htmlFor="storage-location">Storage location</label>
-      <select ref={locationSelect} id="storage-location" value={scope} onChange={event => setLocationId(event.target.value)}>
-        <option value="">All locations</option>
-        {locations.map(connection => <option key={connection.id} value={connection.id}>{connection.name} · {providers[connection.providerType]}</option>)}
-      </select>
-    </div>
-    {failure ? <ApiPageState loadingLabel="Loading storage usage" error={failure}
-      retrying={connections.isFetching || usage.isFetching}
-      retry={() => { if (connections.isError) void connections.refetch(); if (usage.isError) void usage.refetch() }} />
-      : connections.isPending || !summary ? <ApiPageState loadingLabel="Loading storage usage" />
-        : selected ? <LocationOverview location={selected} probe={probeById.get(selected.connection.id)} />
-          : <PortfolioOverview summary={summary} />}
-    {!connections.isError && !connections.isPending && <section className="panel storage-connectivity" aria-labelledby="storage-connectivity-title">
-      <div className="panel-heading">
-        <div><h2 id="storage-connectivity-title">Storage locations</h2><p>Choose a location to analyze it. Active connections are checked when this page opens.</p></div>
-      </div>
-      {locations.length ? <div className="storage-location-scroll">
-        <DataTable table={locationTable} className="storage-location-table"
-          rowProps={row => ({ 'data-selected': row.original.id === scope || undefined })} />
-      </div> : <p className="empty compact">No storage locations configured.</p>}
-    </section>}
-    {can('ACTIVITY_VIEW') && <TransferActivity locationId={scope} />}
-  </>
+function LocationIcon({ connection }: { connection: StorageLocationStatusDTO }) {
+  const cloud = isObjectStorage(connection.providerType)
+  return <span className={cn('grid size-8 shrink-0 place-items-center rounded-lg ring-1', toneSoft[cloud ? 'blue' : 'neutral'])}>
+    <Icon name={cloud ? 'cloud' : 'drive'} size={15} /></span>
 }
 
 function Savings({ reclaimedBytes, description }: { reclaimedBytes: number; description: string }) {
   const monthly = monthlySavings(reclaimedBytes)
-  return <section className="panel storage-detail">
-    <div className="panel-heading"><div><h2>Estimated cost savings</h2><p>{description}</p></div><span className="icon-tile green"><Icon name="bolt" /></span></div>
-    <div className="storage-savings">
-      <div><strong>{currency.format(monthly)}</strong><span>per month</span></div>
-      <div><strong>{currency.format(monthly * 12)}</strong><span>per year</span></div>
+  return <Card title="Estimated savings" description={description}
+    footer={<span>Illustrative: {currency.format(savingsRate)} net saving per GB of reclaimed local space per month.</span>}>
+    <div className="flex flex-wrap items-end gap-x-8 gap-y-3">
+      <div className="grid"><span className="text-3xl font-semibold tracking-tight tabular-nums text-positive">{currency.format(monthly)}</span>
+        <span className="text-xs text-muted-foreground">per month</span></div>
+      <div className="grid"><span className="text-xl font-semibold tracking-tight tabular-nums">{currency.format(monthly * 12)}</span>
+        <span className="text-xs text-muted-foreground">per year</span></div>
+      <div className="grid"><span className="text-xl font-semibold tracking-tight tabular-nums">{bytes(reclaimedBytes)}</span>
+        <span className="text-xs text-muted-foreground">reclaimed</span></div>
     </div>
-    <p className="storage-assumption">Illustrative estimate using {currency.format(savingsRate)} net savings per GB of reclaimed local space per month.</p>
-  </section>
+  </Card>
 }
 
-function PortfolioOverview({ summary }: { summary: ReturnType<typeof summarizeUsage> }) {
-  const total = summary.mounted.sizeBytes + summary.object.sizeBytes
-  const tiers = [
-    { name: 'Mounted storage', data: summary.mounted, color: 'local-tier' },
-    { name: 'Object storage', data: summary.object, color: 'cold-tier' },
-  ]
-  return <>
-    <div className="metrics storage-overview-metrics">
-      <Metric icon="drive" tone="blue" title="Total cataloged footprint" value={bytes(total)}>Includes each stored copy across {count(summary.locations.size)} locations</Metric>
-      <Metric icon="server" tone="blue" title="Mounted storage" value={bytes(summary.mounted.sizeBytes)}>{count(summary.mounted.fileCount)} cataloged files</Metric>
-      <Metric icon="cloud" tone="blue" title="Object storage" value={bytes(summary.object.sizeBytes)}>{count(summary.object.fileCount)} cataloged objects</Metric>
-      <Metric icon="check" tone="green" title="Local space reclaimed" value={bytes(summary.reclaimed.sizeBytes)}>{count(summary.reclaimed.fileCount)} archived file references</Metric>
-    </div>
-    <div className="storage-analysis-grid">
-      <section className="panel storage-detail">
-        <div className="panel-heading"><div><h2>Cataloged footprint by tier</h2><p>Stored bytes across all connections</p></div></div>
-        {total > 0 && <div className="stacked-bar" aria-hidden="true">
-          {tiers.filter(tier => tier.data.sizeBytes > 0).map(tier => <div key={tier.name} className={tier.color} style={{ flex: percent(tier.data.sizeBytes, total) }} />)}
-        </div>}
-        <div className="tier-legend">{tiers.map(tier => <div key={tier.name}><i className={tier.color} /><span>{tier.name}</span>
-          <strong>{bytes(tier.data.sizeBytes)}</strong><span>{percent(tier.data.sizeBytes, total).toFixed(1)}%</span></div>)}</div>
-      </section>
-      <Savings reclaimedBytes={summary.reclaimed.sizeBytes} description="Total across all locations" />
-    </div>
-  </>
-}
-
-function LocationOverview({ location, probe }: { location: LocationUsage; probe?: ConnectionProbe }) {
-  const { connection, stored, reclaimed, classes } = location
-  const cloud = isObjectStorage(connection.providerType)
-  const capacity = currentCapacity(connection, probe)
-  return <>
-    <section className="panel storage-location-profile">
-      <div className="panel-heading">
-        <div className="storage-location-name"><span className={`icon-tile ${cloud ? 'blue' : 'neutral'}`}><Icon name={cloud ? 'cloud' : 'drive'} /></span>
-          <div><h2>{connection.name}</h2><p>{providers[connection.providerType]} · {roles[connection.role]}</p></div>
-        </div>
-        <ConnectionStatus connection={connection} probe={probe} detailed />
-      </div>
-      <dl className="storage-location-path">
-        <div><dt>{cloud ? 'Bucket' : 'Path'}</dt><dd>{connection.basePathOrBucket}</dd></div>
-        {connection.region && <div><dt>Region</dt><dd>{connection.region}</dd></div>}
-        {connection.endpointUrl && <div><dt>Endpoint</dt><dd>{connection.endpointUrl}</dd></div>}
-      </dl>
-    </section>
-    <div className="metrics storage-overview-metrics">
-      <Metric icon={cloud ? 'cloud' : 'drive'} tone="blue" title="Cataloged usage" value={bytes(stored.sizeBytes)}>{count(stored.fileCount)} {cloud ? 'cataloged objects' : 'cataloged files'}</Metric>
-      <Metric icon="check" tone="green" title={cloud ? 'Local space reclaimed by archives here' : 'Local space reclaimed'} value={bytes(reclaimed.sizeBytes)}>{count(reclaimed.fileCount)} archived file references</Metric>
-    </div>
-    <div className="storage-analysis-grid">
-      <section className="panel storage-detail">
-        {cloud ? <>
-          <div className="panel-heading"><div><h2>Object storage classes</h2><p>Cataloged usage by class</p></div></div>
-          <ul className="storage-breakdown">{!classes.size && <li>No cataloged objects.</li>}
-            {[...classes.entries()].sort(([left], [right]) => left.localeCompare(right)).map(([name, data]) => <li key={name}>
-              <strong>{storageName[name] ?? name}</strong><span>{count(data.fileCount)} objects</span><strong>{bytes(data.sizeBytes)}</strong>
-            </li>)}
-          </ul>
-          <p className="storage-assumption">Capacity and free space are unavailable for this connection.</p>
-        </> : <>
-          <div className="panel-heading"><div><h2>Filesystem capacity</h2><p>Capacity reported by the filesystem hosting this path</p></div></div>
-          {capacity ? <>
-            <meter className="storage-capacity-meter" min={0} max={capacity.totalBytes} value={capacity.usedBytes} aria-label="Filesystem space used" />
-            <div className="storage-savings">
-              <div><strong>{bytes(capacity.totalBytes)}</strong><span>Total</span></div>
-              <div><strong>{bytes(capacity.usedBytes)}</strong><span>Used</span></div>
-              <div><strong>{bytes(capacity.availableBytes)}</strong><span>Available to Koonj</span></div>
-            </div>
-          </> : <p className="storage-assumption">{connection.active && probe?.isFetching ? 'Checking capacity…' : 'Filesystem capacity is unavailable.'}</p>}
-        </>}
-      </section>
-      <Savings reclaimedBytes={reclaimed.sizeBytes} description={cloud ? 'Savings attributed to archives at this location' : 'Savings from space reclaimed at this location'} />
-    </div>
-  </>
-}
-
-function TransferActivity({ locationId }: { locationId: string }) {
+function TransferActivity({ locationId }: { locationId?: string }) {
   const jobs = useTransferJobs()
   const transfers = jobs.data?.filter(job => job.operation !== 'SCAN' && isActiveJob(job)
     && (!locationId || job.sourceConnectionId === locationId || job.targetConnectionId === locationId))
   const throughput = transfers?.reduce((sum, job) => sum + job.transferredBytes / Math.max(1,
     (Date.now() - Date.parse(job.startedAt ?? job.createdAt)) / 1000), 0)
-  return <section className="panel storage-detail">
-    <div className="panel-heading"><div><h2>Transfer activity</h2><p>{locationId ? 'Archives and recalls involving this location' : 'Archives and recalls across all locations'}</p></div><span className="icon-tile yellow"><Icon name="activity" /></span></div>
-    {transfers ? <div className="storage-savings"><div><strong>{count(transfers.length)}</strong><span>active transfers</span></div>
-      <div><strong>{bytes(throughput ?? 0)}/s</strong><span>average active transfer rate</span></div></div>
-      : <p className="storage-assumption">{jobs.isError ? 'Transfer activity is unavailable.' : 'Loading transfer activity…'}</p>}
-  </section>
+  return <Card title="Transfer activity" description={locationId ? 'Archives and recalls involving this location.' : 'Archives and recalls across all locations.'}>
+    {transfers ? <div className="flex flex-wrap items-end gap-x-8 gap-y-3">
+      <div className="grid"><span className="text-3xl font-semibold tracking-tight tabular-nums">{count(transfers.length)}</span>
+        <span className="text-xs text-muted-foreground">active transfers</span></div>
+      <div className="grid"><span className="text-xl font-semibold tracking-tight tabular-nums">{bytes(throughput ?? 0)}/s</span>
+        <span className="text-xs text-muted-foreground">average transfer rate</span></div>
+    </div> : <p className="text-[13px] text-muted-foreground">{jobs.isError ? 'Transfer activity is unavailable.' : 'Loading transfer activity…'}</p>}
+  </Card>
+}
+
+function PortfolioOverview({ summary, canViewActivity }: { summary: ReturnType<typeof summarizeUsage>; canViewActivity: boolean }) {
+  const total = summary.mounted.sizeBytes + summary.object.sizeBytes
+  const tiers = [
+    { name: 'Local and NAS', data: summary.mounted, color: 'bg-track', unit: 'files' },
+    { name: 'Object storage', data: summary.object, color: 'bg-tone-blue-fg/70', unit: 'objects' },
+  ]
+  return <>
+    <StatStrip className="mb-0" label="Storage summary" items={[
+      { id: 'total', label: 'Cataloged footprint', value: bytes(total), icon: 'layers', hint: `${count(summary.locations.size)} locations, every stored copy` },
+      { id: 'mounted', label: 'Local and NAS', value: bytes(summary.mounted.sizeBytes), icon: 'drive', hint: `${count(summary.mounted.fileCount)} files` },
+      { id: 'object', label: 'Object storage', value: bytes(summary.object.sizeBytes), icon: 'cloud', tone: 'blue', hint: `${count(summary.object.fileCount)} objects` },
+      { id: 'reclaimed', label: 'Local space reclaimed', value: bytes(summary.reclaimed.sizeBytes), icon: 'check', tone: 'green', hint: `${count(summary.reclaimed.fileCount)} archived references` },
+    ]} />
+    <div className="grid gap-6 lg:grid-cols-2">
+      <Card title="Footprint by tier" description="Where cataloged bytes are stored.">
+        <div className="flex h-3 gap-0.5 overflow-hidden rounded-full bg-subtle" aria-hidden="true">
+          {total > 0 && tiers.filter(tier => tier.data.sizeBytes > 0).map(tier =>
+            <span key={tier.name} className={tier.color} style={{ width: `${percent(tier.data.sizeBytes, total)}%` }} />)}
+        </div>
+        <ul className="mt-4 grid gap-2">{tiers.map(tier => <li key={tier.name} className="flex items-center gap-2.5 text-[13px]">
+          <i className={cn('size-2.5 rounded-sm', tier.color)} />
+          <span className="flex-1">{tier.name}<span className="ml-2 text-xs text-muted-foreground">{count(tier.data.fileCount)} {tier.unit}</span></span>
+          <span className="text-muted-foreground tabular-nums">{percent(tier.data.sizeBytes, total).toFixed(1)}%</span>
+          <strong className="w-20 text-right font-medium tabular-nums">{bytes(tier.data.sizeBytes)}</strong>
+        </li>)}</ul>
+      </Card>
+      <Savings reclaimedBytes={summary.reclaimed.sizeBytes} description="Across all locations." />
+    </div>
+    {canViewActivity && <TransferActivity />}
+  </>
+}
+
+function LocationOverview({ location, probe, onBack, canViewActivity }: {
+  location: LocationUsage; probe?: ConnectionProbe; onBack: () => void; canViewActivity: boolean
+}) {
+  const { connection, stored, reclaimed, classes } = location
+  const cloud = isObjectStorage(connection.providerType)
+  const capacity = currentCapacity(connection, probe)
+  const classTotal = [...classes.values()].reduce((sum, item) => sum + item.sizeBytes, 0)
+  return <>
+    <Card>
+      <div className="flex flex-wrap items-start gap-4">
+        <LocationIcon connection={connection} />
+        <div className="grid min-w-0 flex-1 gap-0.5">
+          <h2 className="text-[15px] font-semibold tracking-tight">{connection.name}</h2>
+          <p className="text-[13px] text-muted-foreground">{providers[connection.providerType]} · {roles[connection.role]}</p>
+        </div>
+        <ConnectionStatus connection={connection} probe={probe} detailed />
+        <Button size="sm" variant="quiet" icon="parent" onClick={onBack}>All locations</Button>
+      </div>
+      <dl className="mt-4 grid gap-4 sm:grid-cols-3">
+        <div className="grid min-w-0 gap-1.5"><dt className="text-xs font-medium text-muted-foreground">{cloud ? 'Bucket' : 'Path'}</dt>
+          <dd><CopyField value={connection.basePathOrBucket} label={cloud ? 'bucket' : 'path'} /></dd></div>
+        {connection.region && <div className="grid gap-1.5"><dt className="text-xs font-medium text-muted-foreground">Region</dt>
+          <dd className="flex h-9 items-center text-[13px]">{connection.region}</dd></div>}
+        {connection.endpointUrl && <div className="grid min-w-0 gap-1.5"><dt className="text-xs font-medium text-muted-foreground">Endpoint</dt>
+          <dd><CopyField value={connection.endpointUrl} label="endpoint" /></dd></div>}
+      </dl>
+    </Card>
+    <StatStrip className="mb-0" label="Location summary" items={[
+      { id: 'usage', label: 'Cataloged usage', value: bytes(stored.sizeBytes), icon: cloud ? 'cloud' : 'drive', hint: `${count(stored.fileCount)} ${cloud ? 'objects' : 'files'}` },
+      { id: 'reclaimed', label: cloud ? 'Reclaimed by archives here' : 'Local space reclaimed', value: bytes(reclaimed.sizeBytes), icon: 'check', tone: 'green',
+        hint: `${count(reclaimed.fileCount)} archived references` },
+      ...(capacity ? [{ id: 'free', label: 'Available', value: bytes(capacity.availableBytes), icon: 'server' as const, hint: `of ${bytes(capacity.totalBytes)}` }] : []),
+    ]} />
+    <div className="grid gap-6 lg:grid-cols-2">
+      {cloud ? <Card title="Storage classes" description="Cataloged usage by object storage class."
+        footer={<span>Capacity and free space aren’t reported for object storage.</span>}>
+        {classes.size ? <ul className="grid gap-3">{[...classes.entries()].sort(([left], [right]) => left.localeCompare(right)).map(([name, data]) =>
+          <li key={name} className="grid gap-1.5">
+            <div className="flex items-center gap-2 text-[13px]"><strong className="flex-1 font-medium">{storageName[name] ?? name}</strong>
+              <span className="text-xs text-muted-foreground">{count(data.fileCount)} objects</span>
+              <span className="w-20 text-right tabular-nums">{bytes(data.sizeBytes)}</span></div>
+            <Bar value={percent(data.sizeBytes, classTotal)} label={`${storageName[name] ?? name} share`} tone="bg-tone-blue-fg/70" />
+          </li>)}</ul> : <EmptyState icon="cloud" title="No cataloged objects" className="py-4" />}
+      </Card> : <Card title="Filesystem capacity" description="Reported by the filesystem hosting this path.">
+        {capacity ? <div className="grid gap-3">
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="text-3xl font-semibold tracking-tight tabular-nums">{Math.round(percent(capacity.usedBytes, capacity.totalBytes))}%</span>
+            <span className="text-xs text-muted-foreground">used of {bytes(capacity.totalBytes)}</span>
+          </div>
+          <Bar value={percent(capacity.usedBytes, capacity.totalBytes)} label="Filesystem space used"
+            tone={percent(capacity.usedBytes, capacity.totalBytes) > 90 ? 'bg-tone-red-fg' : percent(capacity.usedBytes, capacity.totalBytes) > 75 ? 'bg-tone-yellow-fg' : 'bg-track'} />
+          <dl className="flex flex-wrap gap-x-6 gap-y-1 text-xs text-muted-foreground">
+            <div className="flex gap-1.5"><dt>Used</dt><dd className="font-medium text-foreground">{bytes(capacity.usedBytes)}</dd></div>
+            <div className="flex gap-1.5"><dt>Available to Koonj</dt><dd className="font-medium text-foreground">{bytes(capacity.availableBytes)}</dd></div>
+          </dl>
+        </div> : <p className="text-[13px] text-muted-foreground">{connection.active && probe?.isFetching ? 'Checking capacity…' : 'Filesystem capacity is unavailable.'}</p>}
+      </Card>}
+      <Savings reclaimedBytes={reclaimed.sizeBytes} description={cloud ? 'Attributed to archives stored at this location.' : 'From space reclaimed at this location.'} />
+    </div>
+    {canViewActivity && <TransferActivity locationId={connection.id} />}
+  </>
+}
+
+export default function StorageStatusPage() {
+  const { can } = usePermissions()
+  const canViewActivity = can('ACTIVITY_VIEW')
+  const connections = useStorageLocations()
+  const usage = useStorageUsage()
+  const [locationId, setLocationId] = useState(all)
+  const locations = connections.data ?? noLocations
+  const probes = useQueries({ queries: locations.map(connection => connectionStatusOptions(connection.id, connection.active)) })
+  const probeById = new Map(locations.map((connection, index) => [connection.id, probes[index]]))
+  const summary = usage.data ? summarizeUsage(locations, usage.data) : undefined
+  const selected = summary?.locations.get(locationId)
+  const failure = connections.error ?? usage.error
+  const largest = Math.max(1, ...[...(summary?.locations.values() ?? [])].map(item => item.stored.sizeBytes))
+  const online = locations.filter(connection => probeById.get(connection.id)?.data?.healthy).length
+
+  const columns = column.columns([
+    column.display({ id: 'location', header: 'Location', meta: { rowHeader: true }, cell: ({ row: { original: connection } }) =>
+      <button type="button" className="group flex min-w-0 items-center gap-3 text-left" onClick={() => setLocationId(connection.id)}>
+        <LocationIcon connection={connection} />
+        <span className="grid min-w-0"><span className="truncate font-medium group-hover:underline group-hover:underline-offset-4">{connection.name}</span>
+          <span className="truncate text-xs font-normal text-muted-foreground">{providers[connection.providerType]}</span></span>
+      </button> }),
+    column.display({ id: 'role', header: 'Role', cell: ({ row: { original: connection } }) => <Badge>{roles[connection.role]}</Badge> }),
+    column.display({ id: 'connectivity', header: 'Connectivity', cell: ({ row: { original: connection } }) =>
+      <ConnectionStatus connection={connection} probe={probeById.get(connection.id)} /> }),
+    column.display({ id: 'usage', header: 'Cataloged usage', cell: ({ row: { original: connection } }) => {
+      const stored = summary?.locations.get(connection.id)?.stored
+      return stored ? <div className="grid min-w-[140px] gap-1.5">
+        <div className="flex items-baseline justify-between gap-2"><span className="tabular-nums">{bytes(stored.sizeBytes)}</span>
+          <span className="text-xs text-muted-foreground">{count(stored.fileCount)} {isObjectStorage(connection.providerType) ? 'objects' : 'files'}</span></div>
+        <Bar value={percent(stored.sizeBytes, largest)} label={`${connection.name} share of the largest location`} />
+      </div> : <span className="text-muted-foreground">—</span>
+    } }),
+    column.display({ id: 'capacity', header: 'Capacity', cell: ({ row: { original: connection } }) => {
+      const probe = probeById.get(connection.id)
+      const capacity = currentCapacity(connection, probe)
+      if (!capacity) return <span className="text-muted-foreground">{connection.active && probe?.isFetching ? 'Checking…'
+        : isObjectStorage(connection.providerType) ? 'Not reported' : 'Unavailable'}</span>
+      const used = percent(capacity.usedBytes, capacity.totalBytes)
+      return <div className="grid min-w-[140px] gap-1.5">
+        <div className="flex items-baseline justify-between gap-2"><span className="tabular-nums">{bytes(capacity.availableBytes)} free</span>
+          <span className="text-xs text-muted-foreground">of {bytes(capacity.totalBytes)}</span></div>
+        <Bar value={used} label={`${connection.name} space used`} tone={used > 90 ? 'bg-tone-red-fg' : used > 75 ? 'bg-tone-yellow-fg' : 'bg-track'} />
+      </div>
+    } }),
+  ])
+  const locationTable = useTable({ features, columns, data: locations, getRowId: connection => connection.id })
+
+  return <>
+    <PageHeader title="Storage status" description="Compare capacity, cataloged usage and estimated savings across storage locations."
+      actions={locations.length > 0 && <Select value={selected ? locationId : all} onValueChange={setLocationId}>
+        <SelectTrigger aria-label="Storage location" className="h-9 w-[240px]">
+          <span className="flex min-w-0 items-center gap-2"><Icon name="drive" size={14} className="text-muted-foreground" /><SelectValue /></span>
+        </SelectTrigger>
+        <SelectContent align="end">
+          <SelectItem value={all}>All locations</SelectItem>
+          <SelectSeparator />
+          {locations.map(connection => <SelectItem key={connection.id} value={connection.id}>{connection.name}</SelectItem>)}
+        </SelectContent>
+      </Select>} />
+    {failure ? <ApiPageState loadingLabel="Loading storage usage" error={failure}
+      retrying={connections.isFetching || usage.isFetching}
+      retry={() => { if (connections.isError) void connections.refetch(); if (usage.isError) void usage.refetch() }} />
+      : connections.isPending || !summary ? <ApiPageState loadingLabel="Loading storage usage" />
+        : !locations.length ? <Card><EmptyState icon="drive" title="No storage locations yet">
+          Add a storage connection in Management to see capacity and usage here.</EmptyState></Card>
+        : <div className="grid gap-6">
+          {selected ? <LocationOverview location={selected} probe={probeById.get(selected.connection.id)} onBack={() => setLocationId(all)}
+            canViewActivity={canViewActivity} />
+            : <PortfolioOverview summary={summary} canViewActivity={canViewActivity} />}
+          {!selected && <Card title="Locations" flush
+            description={`${count(locations.length)} registered · ${count(online)} online. Active connections are checked when this page opens.`}>
+            <div className="overflow-x-auto">
+              <DataTable table={locationTable} className="min-w-[760px]" aria-label="Storage locations" />
+            </div>
+          </Card>}
+        </div>}
+  </>
 }

@@ -1,11 +1,14 @@
 import { useState } from 'react'
 import { FavoriteButton } from '../catalog/FavoriteButton'
 import { favoriteHref, favoriteKey, useCatalogFavorites } from '../catalog/catalogFavorites'
-import type { Navigate } from '../../shared/ui/feedback'
+import { cn } from '../../lib/utils'
+import { LoadingRows, type Navigate } from '../../shared/ui/feedback'
+import { Card, EmptyState, linkHandler, toneSoft } from '../../shared/ui/layout'
 import { Button, Icon, count } from '../../shared/ui/primitives'
 
-const pageSize = 8
+const pageSize = 6
 
+/** Pinned folders and files from the Catalog, shown as cards. */
 export function QuickAccess({ navigate }: { navigate: Navigate }) {
   const { favorites, change } = useCatalogFavorites()
   const [requestedPage, setPage] = useState(0)
@@ -16,37 +19,38 @@ export function QuickAccess({ navigate }: { navigate: Navigate }) {
   const start = page * pageSize
   const entries = ordered.slice(start, start + pageSize)
 
-  return <section className="panel quick-access" aria-labelledby="quick-access-heading">
-    <div className="panel-heading"><h2 id="quick-access-heading">Quick access</h2></div>
-    {favorites.isError && <div className="quick-access-status">
-      <p>Favorites could not be loaded.</p>
-      <Button icon="retry" disabled={favorites.isFetching} onClick={() => void favorites.refetch()}>Retry</Button>
-    </div>}
-    {favorites.isPending ? <p className="quick-access-status" role="status">Loading favorites…</p> : <>
-      {!favorites.isError && !entries.length && <p className="quick-access-status">Star a folder or file in Catalog to pin it here.</p>}
-      {entries.length > 0 && <ul className="quick-access-list">{entries.map(item => {
-        const name = item.path.split('/').at(-1) || item.path
+  return <Card title="Pinned" description="Folders and files you starred in the Catalog."
+    actions={totalPages > 1 && <div className="flex items-center gap-1">
+      <span className="mr-1 text-xs text-muted-foreground tabular-nums" aria-live="polite">{count(start + 1)}–{count(start + entries.length)} of {count(ordered.length)}</span>
+      <Button size="sm" disabled={!page} onClick={() => setPage(page - 1)}>Previous</Button>
+      <Button size="sm" disabled={page + 1 === totalPages} onClick={() => setPage(page + 1)}>Next</Button>
+    </div>}>
+    {favorites.isError ? <div className="flex items-center justify-between gap-3 text-[13px] text-error">
+      <span>Favorites could not be loaded.</span>
+      <Button size="sm" icon="retry" disabled={favorites.isFetching} onClick={() => void favorites.refetch()}>Retry</Button>
+    </div> : favorites.isPending ? <LoadingRows label="Loading favorites" />
+      : !entries.length ? <EmptyState icon="star" title="Nothing pinned yet" className="py-6"
+        action={<Button size="sm" icon="folder" onClick={() => navigate('/explorer')}>Browse catalog</Button>}>
+        Star a folder or file in the Catalog to pin it here.
+      </EmptyState>
+      : <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,220px),1fr))] gap-3">{entries.map(item => {
+        const name = item.path.replace(/\/+$/, '').split('/').at(-1) || item.path
         const href = favoriteHref(item)
-        const detail = item.connectionName + ' · ' + item.path
-        return <li key={favoriteKey(item)}>
-          <a className="quick-access-link" href={href} title={detail} onClick={event => {
-            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
-            event.preventDefault()
-            navigate(href)
-          }}>
-            <span className={`icon-tile ${item.scope === 'FOLDER' ? 'yellow' : 'neutral'}`}><Icon name={item.scope === 'FOLDER' ? 'folder' : 'file'} size={17} /></span>
-            <span className="quick-access-label"><strong>{name}</strong><small>{detail}</small></span>
-            <Icon name="chevron" size={14} />
+        const folder = item.scope === 'FOLDER'
+        return <li key={favoriteKey(item)} className="group relative rounded-lg border border-border bg-surface transition-[border-color,box-shadow] hover:border-ring hover:shadow-xs">
+          <a href={href} title={item.connectionName + ' · ' + item.path} onClick={linkHandler(href, navigate)} className="grid gap-3 p-3 pr-10">
+            <span className={cn('grid size-8 place-items-center rounded-lg ring-1', toneSoft[folder ? 'yellow' : 'neutral'])}>
+              <Icon name={folder ? 'folder' : 'file'} size={15} /></span>
+            <span className="grid min-w-0 gap-0.5">
+              <strong className="truncate text-[13px] font-medium">{name}</strong>
+              <span className="truncate text-xs text-muted-foreground">{item.connectionName}</span>
+            </span>
           </a>
-          <FavoriteButton name={name} favorited disabled={change.isPending}
-            onClick={() => change.mutate({ connectionId: item.connectionId, scope: item.scope, path: item.path, favorite: false })} />
+          <span className="absolute top-2 right-2">
+            <FavoriteButton name={name} favorited disabled={change.isPending}
+              onClick={() => change.mutate({ connectionId: item.connectionId, scope: item.scope, path: item.path, favorite: false })} />
+          </span>
         </li>
       })}</ul>}
-      {totalPages > 1 && <div className="quick-access-pagination">
-        <span aria-live="polite">{count(start + 1)}–{count(start + entries.length)} of {count(ordered.length)} favorites</span>
-        <Button disabled={!page} onClick={() => setPage(page - 1)}>Previous</Button>
-        <Button disabled={page + 1 === totalPages} onClick={() => setPage(page + 1)}>Next</Button>
-      </div>}
-    </>}
-  </section>
+  </Card>
 }

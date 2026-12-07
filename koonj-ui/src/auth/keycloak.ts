@@ -2,7 +2,22 @@ import Keycloak from 'keycloak-js'
 
 const roles = ['KOONJ_ADMIN', 'KOONJ_OPERATOR', 'KOONJ_VIEWER'] as const
 export type KoonjRole = typeof roles[number]
-export type SocialProvider = 'google' | 'github'
+const socialProviders = ['google', 'github'] as const
+export type SocialProvider = typeof socialProviders[number]
+
+/**
+ * Social sign-in shortcuts the deployment has enabled in Keycloak. The browser cannot ask Keycloak which identity
+ * providers are enabled, so operators list them in runtime config (KOONJ_IDENTITY_PROVIDERS) or at build time.
+ * An empty list hides the shortcuts.
+ */
+export function configuredProviders(
+  runtime = globalThis.window?.KOONJ_CONFIG?.identityProviders,
+  build = import.meta.env.VITE_KEYCLOAK_IDENTITY_PROVIDERS,
+): SocialProvider[] {
+  const requested = runtime ?? (build ?? '').split(',')
+  const aliases = new Set(requested.map(alias => alias.trim().toLowerCase()))
+  return socialProviders.filter(provider => aliases.has(provider))
+}
 
 export interface AuthUser {
   id: string
