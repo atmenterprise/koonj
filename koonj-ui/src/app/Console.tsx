@@ -1,7 +1,8 @@
 import { Fragment, lazy, Suspense, useEffect, useRef, useState, type CSSProperties } from 'react'
 import DashboardPage from '../modules/home/DashboardPage'
 import StorageBrowserPage from '../modules/catalog/StorageBrowserPage'
-import { Topbar, themes, type Theme } from './Topbar'
+import { Topbar } from './Topbar'
+import { ProfileMenu, themes, type Theme } from './ProfileMenu'
 import type { Project } from '../api/services/projectService'
 import { NotificationPopup } from '../shared/notifications/NotificationPopup'
 import { useActivityNotifications } from '../shared/notifications/ActivityNotifications'
@@ -17,6 +18,7 @@ const StorageStatusPage = lazy(() => import('../modules/storage/StorageStatusPag
 const AdminPage = lazy(() => import('../modules/admin/AdminPage'))
 const IntegrationPage = lazy(() => import('../modules/integration/IntegrationPage'))
 const ManagementPage = lazy(() => import('../modules/management/ManagementPage'))
+const SettingsPage = lazy(() => import('../modules/settings/SettingsPage'))
 
 import { ProjectSettings } from '../modules/admin/ProjectSettings'
 
@@ -29,8 +31,10 @@ const pages = [
   { path: '/projects', title: 'Projects', icon: 'projects', access: [] },
   { path: '/integration', title: 'Integration', icon: 'link', access: [] },
   { path: '/admin', title: 'Administration', shortTitle: 'Admin', icon: 'layers', access: ['OBSERVABILITY_VIEW', 'PERMISSIONS_MANAGE'] },
-  { path: '/billing', title: 'Billing', icon: 'billing', access: [] },
-  { path: '/support', title: 'Support', icon: 'support', access: [] },
+  // Billing and Support open from the account menu rather than the sidebar navigation.
+  { path: '/billing', title: 'Billing', icon: 'billing', access: [], menu: true },
+  { path: '/support', title: 'Support', icon: 'support', access: [], menu: true },
+  { path: '/settings', title: 'Settings', icon: 'settings', access: [], menu: true },
 ] as const
 const supportEmail = 'atmenterprise23@gmail.com'
 const browserLocation = () => window.location.pathname + window.location.search
@@ -123,7 +127,7 @@ export default function Console({ project, projects, onProjectSwitch, refreshMem
       <div className="min-h-0 overflow-y-auto px-3 pb-2 md:flex-1 md:pt-3 md:pb-3">
         <p className={cn('mb-1.5 hidden px-2 text-[11px] font-medium text-muted-foreground md:block', collapsed && 'md:hidden')}>Workspace</p>
         <nav id="main-navigation" aria-label="Main navigation" className="flex flex-wrap gap-1 md:grid md:gap-0.5">
-          {pages.filter(canView).map(item => <Fragment key={item.path}>
+          {pages.filter(item => canView(item) && !('menu' in item)).map(item => <Fragment key={item.path}>
             <Tooltip content={item.title} disabled={!collapsed}>
               <a href={item.path} aria-label={item.title} aria-current={page === item ? 'page' : undefined}
                 className={cn('nav-link group flex h-8 items-center gap-2.5 rounded-md px-2 text-[13px] font-medium whitespace-nowrap text-muted-foreground transition-colors hover:bg-subtle hover:text-foreground aria-[current=page]:bg-subtle aria-[current=page]:text-foreground',
@@ -143,15 +147,17 @@ export default function Console({ project, projects, onProjectSwitch, refreshMem
           </Fragment>)}
         </nav>
       </div>
-      <div className={cn('hidden shrink-0 items-center gap-2 border-t border-border px-3 py-2.5 md:flex', collapsed ? 'md:flex-col' : 'justify-between')}>
-        <footer className={cn('sidebar-footer truncate text-[11px] text-muted-foreground', collapsed && 'md:hidden')}>© 2026 Apps that Matter</footer>
-        <Tooltip content={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} disabled={!collapsed}>
-          <Button className="icon-button hidden md:inline-flex" icon="sidebar" variant="quiet" aria-expanded={!collapsed}
-            aria-controls="main-navigation" aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} onClick={() => {
-              localStorage.setItem('koonj-sidebar', collapsed ? 'expanded' : 'collapsed')
-              setCollapsed(!collapsed)
-            }} />
-        </Tooltip>
+      <div className={cn('hidden shrink-0 flex-col gap-1.5 border-t border-border p-2 md:flex', collapsed && 'items-center')}>
+        <ProfileMenu variant="sidebar" collapsed={collapsed} theme={theme} onThemeChange={setTheme} navigate={navigate} />
+        <div className={cn('flex items-center px-1.5', collapsed ? 'justify-center' : 'justify-end')}>
+          <Tooltip content={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} disabled={!collapsed}>
+            <Button className="icon-button hidden md:inline-flex" icon="sidebar" variant="quiet" aria-expanded={!collapsed}
+              aria-controls="main-navigation" aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} onClick={() => {
+                localStorage.setItem('koonj-sidebar', collapsed ? 'expanded' : 'collapsed')
+                setCollapsed(!collapsed)
+              }} />
+          </Tooltip>
+        </div>
       </div>
     </aside>
     <div className="app-body flex min-w-0 flex-col">
@@ -175,6 +181,9 @@ export default function Console({ project, projects, onProjectSwitch, refreshMem
           </Suspense>
           : page.path === '/storage' ? <Suspense fallback={<LoadingRows label="Loading storage status" />}>
             <StorageStatusPage />
+          </Suspense>
+          : page.path === '/settings' ? <Suspense fallback={<LoadingRows label="Loading settings" />}>
+            <SettingsPage section={params.get('section')} navigate={navigate} />
           </Suspense>
           : page.path === '/billing' ? <>
             <div className="page-heading"><h1>Billing</h1></div>

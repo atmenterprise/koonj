@@ -1,8 +1,8 @@
 import type { ButtonHTMLAttributes, ReactNode } from 'react'
 import {
   Activity, ArrowDown, ArrowRight, ArrowUp, ArrowUpDown, ArrowUpRight, Bell, BriefcaseBusiness, Check, ChevronDown, ChevronRight, Clock, Cloud, CreditCard, Download,
-  File, Files, Film, Folder, HardDrive, Headset, Home, Info, Layers, Link2, LogOut, Maximize2, Menu, Minimize2, PanelLeft, Pause,
-  Play, RotateCw, ScanLine, Search, Server, SlidersHorizontal, Square, Star, TriangleAlert, Upload, User, X, Zap, type LucideIcon,
+  CornerLeftUp, File, FileArchive, FileAudio, FileCode, FileImage, FileSpreadsheet, FileText, FileVideo, Files, Film, Filter, Folder, FolderOpen, HardDrive, Headset, Home, Info, Layers, Link2, LogOut, Maximize2, Menu, Minimize2, PanelLeft, Pause,
+  BookOpen, Columns3, Keyboard, PanelRight, Play, RotateCw, ScanLine, Search, Server, SlidersHorizontal, Square, Star, TriangleAlert, Upload, User, X, Zap, type LucideIcon,
 } from 'lucide-react'
 import { cva, type VariantProps } from 'class-variance-authority'
 import { cn } from '../../lib/utils'
@@ -52,6 +52,20 @@ const icons = {
   up: ArrowUp,
   sortDown: ArrowDown,
   sort: ArrowUpDown,
+  docs: BookOpen,
+  parent: CornerLeftUp,
+  folderOpen: FolderOpen,
+  filter: Filter,
+  columns: Columns3,
+  keyboard: Keyboard,
+  details: PanelRight,
+  fileText: FileText,
+  fileImage: FileImage,
+  fileVideo: FileVideo,
+  fileAudio: FileAudio,
+  fileArchive: FileArchive,
+  fileCode: FileCode,
+  fileSpreadsheet: FileSpreadsheet,
 } satisfies Record<string, LucideIcon>
 export type IconName = keyof typeof icons
 
@@ -113,8 +127,8 @@ type Tone = NonNullable<VariantProps<typeof badgeVariants>['tone']>
 const toneOf = (tone?: string): Tone => tone && tone in toneClasses ? tone as Tone : 'neutral'
 const toneClasses = { neutral: 1, yellow: 1, blue: 1, green: 1, purple: 1, red: 1 }
 
-export function Badge({ children, tone = 'neutral', dot = false }: { children: ReactNode; tone?: string; dot?: boolean }) {
-  return <span className={badgeVariants({ tone: toneOf(tone) })}>
+export function Badge({ children, tone = 'neutral', dot = false, className }: { children: ReactNode; tone?: string; dot?: boolean; className?: string }) {
+  return <span className={cn(badgeVariants({ tone: toneOf(tone) }), className)}>
     {dot && <i className="size-1.5 shrink-0 rounded-full bg-current" />}{children}
   </span>
 }

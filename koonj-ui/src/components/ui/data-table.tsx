@@ -13,6 +13,10 @@ declare module '@tanstack/table-core' {
     rowHeader?: boolean
     /** Keep the header text for assistive technology only. */
     srOnlyHeader?: boolean
+    /** CSS grid track for div-based (virtualised) tables. */
+    width?: string
+    /** Label shown in column pickers. */
+    label?: string
   }
 }
 

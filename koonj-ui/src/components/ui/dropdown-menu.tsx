@@ -50,3 +50,12 @@ export function DropdownMenuRadioItem({ className, children, ...props }: Compone
     </DropdownMenuPrimitive.ItemIndicator>
   </DropdownMenuPrimitive.RadioItem>
 }
+
+export function DropdownMenuCheckboxItem({ className, children, ...props }: ComponentProps<typeof DropdownMenuPrimitive.CheckboxItem>) {
+  return <DropdownMenuPrimitive.CheckboxItem className={cn(itemBase, 'pl-8', className)} {...props}>
+    <DropdownMenuPrimitive.ItemIndicator className="absolute left-2 flex items-center">
+      <Check className="!text-foreground" />
+    </DropdownMenuPrimitive.ItemIndicator>
+    {children}
+  </DropdownMenuPrimitive.CheckboxItem>
+}

@@ -5,33 +5,20 @@ import type { Project } from '../api/services/projectService'
 import type { TransferJobDTO } from '../api/types'
 import { useActivityNotifications } from '../shared/notifications/ActivityNotifications'
 import { notificationPresentation } from '../shared/notifications/NotificationPopup'
-import { useAuth } from '../auth/AuthProvider'
-import { ProfileRoles } from '../auth/ProfileRoles'
-import { SettingsDialog } from '../modules/settings/SettingsDialog'
 import { usePermissions } from '../auth/WorkspacePermissions'
 import type { Navigate } from '../shared/ui/feedback'
 import { useQueries } from '@tanstack/react-query'
 import { catalogMetadataOptions } from '../modules/catalog/catalogMetadata'
 import { catalogSearchResults } from '../modules/catalog/catalogSearchResults'
 import { Icon, type IconName } from '../shared/ui/primitives'
-import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator,
-  DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger,
-} from '../components/ui/dropdown-menu'
+import { ProfileMenu } from './ProfileMenu'
 import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '../components/ui/select'
 
 type SearchPage = { path: string; title: string; icon: IconName }
 type Result = { title: string; detail: string; icon: IconName; href: string }
 
-export const themes = [
-  { id: 'classic', label: 'Classic', background: '#ffffff', accent: '#18181b' },
-  { id: 'professional', label: 'Professional', background: '#ffffff', accent: '#1e3a8a' },
-  { id: 'light', label: 'Light', background: '#ffffff', accent: '#e9edf2' },
-  { id: 'dark', label: 'Dark', background: '#09090b', accent: '#fafafa' },
-  { id: 'sepia', label: 'Sepia', background: '#fbfaf7', accent: '#37352f' },
-] as const
-export type Theme = typeof themes[number]['id']
+import type { Theme } from './ProfileMenu'
 
 function GlobalSearch({ pages, navigate, jobs }: { pages: SearchPage[]; navigate: Navigate; jobs: TransferJobDTO[] }) {
   const id = useId()
@@ -163,64 +150,6 @@ function GlobalSearch({ pages, navigate, jobs }: { pages: SearchPage[]; navigate
   </div>
 }
 
-function ProfileMenu({ theme, onThemeChange, onSettings }: {
-  theme: Theme; onThemeChange: (theme: Theme) => void; onSettings: () => void
-}) {
-  const { user, logout } = useAuth()
-  const { notify } = useActivityNotifications()
-  const [pending, setPending] = useState(false)
-  const openSettings = useRef(false)
-  if (!user) return null
-  const initials = user.name.split(/\s+/).filter(Boolean).slice(0, 2).map(part => part[0]?.toUpperCase()).join('') || <Icon name="user" size={15} />
-  return <DropdownMenu>
-    <DropdownMenuTrigger asChild>
-      <button type="button" aria-label="User profile" title="User profile"
-        className="profile-trigger flex h-8 max-w-full min-w-0 items-center gap-2 rounded-full py-0.5 pr-2.5 pl-0.5 text-[13px] font-medium outline-none transition-colors hover:bg-subtle focus-visible:ring-2 focus-visible:ring-ring/60 data-[state=open]:bg-subtle">
-        <span className="grid size-7 shrink-0 place-items-center rounded-full bg-gradient-to-br from-tone-blue-bg to-tone-purple-bg text-[11px] font-semibold text-tone-blue-fg ring-1 ring-border">{initials}</span>
-        <span className="profile-name hidden truncate lg:inline">{user.name}</span>
-        <Icon name="down" size={14} className="hidden text-muted-foreground lg:inline" />
-      </button>
-    </DropdownMenuTrigger>
-    <DropdownMenuContent align="end" className="w-64" onCloseAutoFocus={event => {
-      if (!openSettings.current) return
-      event.preventDefault()
-      openSettings.current = false
-      onSettings()
-    }}>
-      <div className="px-2 pt-1.5 pb-2">
-        <strong className="block truncate text-[13px] font-semibold">{user.name}</strong>
-        {user.email && <p className="truncate text-xs text-muted-foreground">{user.email}</p>}
-        <div className="mt-2.5 flex flex-wrap items-center gap-1.5"><span className="sr-only">Workspace roles</span><ProfileRoles roles={user.roles} /></div>
-      </div>
-      <DropdownMenuSeparator />
-      <DropdownMenuSub>
-        <DropdownMenuSubTrigger>
-          <Icon name="layers" size={16} /><span>Theme</span>
-          <span className="ml-auto text-xs text-muted-foreground">{themes.find(option => option.id === theme)?.label}</span>
-        </DropdownMenuSubTrigger>
-        <DropdownMenuSubContent className="w-44" aria-label="Choose a theme">
-          <DropdownMenuRadioGroup value={theme} onValueChange={value => onThemeChange(value as Theme)}>
-            {themes.map(option => <DropdownMenuRadioItem key={option.id} value={option.id}>
-              <span className="size-3.5 shrink-0 rounded-full ring-1 ring-border" aria-hidden="true"
-                style={{ background: `linear-gradient(135deg, ${option.background} 50%, ${option.accent} 50%)` }} />
-              {option.label}
-            </DropdownMenuRadioItem>)}
-          </DropdownMenuRadioGroup>
-        </DropdownMenuSubContent>
-      </DropdownMenuSub>
-      <DropdownMenuItem aria-haspopup="dialog" onSelect={() => { openSettings.current = true }}>
-        <Icon name="settings" size={16} />Settings
-      </DropdownMenuItem>
-      <DropdownMenuSeparator />
-      <DropdownMenuItem disabled={pending} onSelect={() => {
-        setPending(true)
-        void logout().catch(() => notify({ tone: 'error', title: 'Logout failed', detail: 'Try again.' }))
-          .finally(() => setPending(false))
-      }}><Icon name="logout" size={16} />Logout</DropdownMenuItem>
-    </DropdownMenuContent>
-  </DropdownMenu>
-}
-
 function NotificationsMenu({ canViewActivity, navigate }: { canViewActivity: boolean; navigate: Navigate }) {
   const [open, setOpen] = useState(false)
   const { notices, markRead } = useActivityNotifications()
@@ -271,14 +200,13 @@ export function Topbar({ title, pages, navigate, theme, onThemeChange, canViewAc
   title: string; pages: SearchPage[]; navigate: Navigate; theme: Theme; onThemeChange: (theme: Theme) => void; canViewActivity: boolean
   project: Project; projects: Project[]; onProjectSwitch: (id: string) => void
 }) {
-  const [settingsOpen, setSettingsOpen] = useState(false)
   const jobHistory = useTransferJobs(canViewActivity)
   const { syncJobs } = useActivityNotifications()
   useEffect(() => {
     if (canViewActivity && jobHistory.data) syncJobs(jobHistory.data)
   }, [canViewActivity, jobHistory.data, syncJobs])
   const jobs = canViewActivity ? jobHistory.data ?? [] : []
-  return <><header className="topbar sticky top-0 z-20 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-2 border-b border-border bg-background/85 px-4 py-2 backdrop-blur-md supports-[backdrop-filter]:bg-background/70 sm:px-6 md:h-14 md:grid-cols-[minmax(120px,1fr)_minmax(0,2.2fr)_auto] md:gap-x-4 md:py-0 lg:px-8">
+  return <header className="topbar sticky top-0 z-20 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-2 border-b border-border bg-background/85 px-4 py-2 backdrop-blur-md supports-[backdrop-filter]:bg-background/70 sm:px-6 md:h-14 md:grid-cols-[minmax(120px,1fr)_minmax(0,2.2fr)_auto] md:gap-x-4 md:py-0 lg:px-8">
     <nav className="flex min-w-0 items-center gap-1.5 text-[13px] whitespace-nowrap text-muted-foreground" aria-label="Breadcrumb">
       <span className="truncate" title={project.name}>{project.name}</span>
       <span aria-hidden="true" className="text-border">/</span>
@@ -305,9 +233,7 @@ export function Topbar({ title, pages, navigate, theme, onThemeChange, canViewAc
         </SelectContent>
       </Select>
       <NotificationsMenu canViewActivity={canViewActivity} navigate={navigate} />
-      <ProfileMenu theme={theme} onThemeChange={onThemeChange} onSettings={() => setSettingsOpen(true)} />
+      <div className="md:hidden"><ProfileMenu theme={theme} onThemeChange={onThemeChange} navigate={navigate} /></div>
     </div>
   </header>
-    {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
-  </>
 }

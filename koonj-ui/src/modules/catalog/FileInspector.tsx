@@ -27,9 +27,9 @@ function dateTime(value?: string | null) {
   return value ? `${date(value)} · ${time(value)}` : undefined
 }
 
-export function FileInspector({ file, target, location, connections, metadata, writable, folderDetails, favoriteControl, temperaturePolicy,
+export function FileInspector({ variant = 'dialog', file, target, location, connections, metadata, writable, folderDetails, favoriteControl, temperaturePolicy,
   metadataError, navigate, onRetry, onClose, onOpen, onArchive, onRecall }: {
-  file?: FileMetadataDTO; target: CatalogMetadataTarget; location: CatalogLocationDTO; connections: CatalogLocationDTO[]
+  variant?: 'dialog' | 'panel'; file?: FileMetadataDTO; target: CatalogMetadataTarget; location: CatalogLocationDTO; connections: CatalogLocationDTO[]
   temperaturePolicy?: TemperaturePolicy
   metadata?: ReturnType<typeof metadataFor>; writable: boolean; metadataError: Error | null; folderDetails?: string; favoriteControl?: ReactNode
   navigate: (path: string) => void; onRetry: () => void; onClose: () => void; onOpen?: () => void; onArchive?: () => void; onRecall?: () => void
@@ -95,7 +95,7 @@ export function FileInspector({ file, target, location, connections, metadata, w
     return entered ? <>{entered.value} <small className="inspector-attribute-source">Catalog property</small></> : '—'
   }
 
-  return <Dialog title="Metadata inspector" className={file && tab === 'lineage' ? 'catalog-inspector catalog-inspector--lineage' : 'catalog-inspector'} onClose={onClose}>
+  const content = <>
     <div className="catalog-inspector-body">
       <div className="inspector-title"><span className="icon-tile yellow"><Icon name={file?.entryType === 'SYMLINK' ? 'link' : file ? 'file' : 'folder'} size={23} /></span>
         <div><h3>{name}</h3><p>{details ? `${details} · ${source.name}` : source.name}</p></div>
@@ -184,5 +184,23 @@ export function FileInspector({ file, target, location, connections, metadata, w
         onClick={() => report.mutate()}>{report.isPending ? 'Preparing report…' : 'Download checksum report'}</Button>}
       {editing && <Button variant="primary" type="submit" form={formId} disabled={save.isPending}>{save.isPending ? 'Saving…' : 'Save metadata'}</Button>}
     </div>}
+  </>
+
+  if (variant === 'panel') {
+    return <aside className={'catalog-details' + (file && tab === 'lineage' ? ' catalog-details--wide' : '')} aria-label={`Details for ${name}`}
+      onKeyDown={event => {
+        if (event.key !== 'Escape' || event.defaultPrevented) return
+        event.preventDefault()
+        onClose()
+      }}>
+      <div className="catalog-details-header">
+        <h2>Details</h2>
+        <Button type="button" icon="close" variant="quiet" className="icon-button" aria-label="Close details" onClick={onClose} />
+      </div>
+      {content}
+    </aside>
+  }
+  return <Dialog title="Metadata inspector" className={file && tab === 'lineage' ? 'catalog-inspector catalog-inspector--lineage' : 'catalog-inspector'} onClose={onClose}>
+    {content}
   </Dialog>
 }

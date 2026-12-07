@@ -67,7 +67,9 @@ export function ProjectSettings({ project, refreshMemberships, canConfigureChann
         <div className="dialog-body">
           {action === 'delete' ? <p>Delete <strong>{project.name}</strong>? All members will lose access and pending invitations will be revoked.</p>
             : <label>Project name<input autoFocus required maxLength={100} value={name} disabled={updateProject.isPending}
-              onChange={event => setName(event.target.value)} /></label>}
+              onChange={event => setName(event.target.value)} />
+              <small>{action === 'create' ? 'You become the administrator of the new project. Switch to it from the project switcher.'
+                : 'Members see the new name the next time they load the console.'}</small></label>}
           {updateProject.error && <p className="ops-error" role="alert">{updateProject.error.message}</p>}
         </div>
         <div className="dialog-footer">
