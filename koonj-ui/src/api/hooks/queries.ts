@@ -18,6 +18,12 @@ export const queryKeys = {
 }
 
 /** Connector descriptors for this project. They drive the connection form. */
+export function useConnectorCatalog() {
+  return useQuery({ queryKey: [...queryKeys.connectors, 'catalog'], staleTime: 5 * 60_000,
+    meta: { errorTitle: 'Could not load the connector catalog' },
+    queryFn: ({ signal }) => connectorService.getCatalog(signal) })
+}
+
 export function useConnectors(enabledOnly = false) {
   return useQuery({ queryKey: [...queryKeys.connectors, { enabledOnly }], staleTime: 60_000,
     meta: { errorTitle: 'Could not load storage connectors' },

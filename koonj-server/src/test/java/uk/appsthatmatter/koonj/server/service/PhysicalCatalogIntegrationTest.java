@@ -499,6 +499,10 @@ class PhysicalCatalogIntegrationTest {
         request(get("/api/v1/connectors"), admin, project).andExpect(status().isOk())
                 .andExpect(jsonPath("$[?(@.id == 'local')].descriptor.presets[*].id",
                         org.hamcrest.Matchers.hasItems("local", "nas", "nfs")));
+        // Every project user may browse the catalog; this deployment is offline, so it is empty.
+        request(get("/api/v1/connectors/catalog"), admin, project).andExpect(status().isOk())
+                .andExpect(jsonPath("$.configured").value(false))
+                .andExpect(jsonPath("$.entries").isEmpty());
         request(put("/api/v1/connectors/local/enabled").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"enabled\":false}"), operator, project).andExpect(status().isForbidden());
         request(put("/api/v1/connectors/local/enabled").contentType(MediaType.APPLICATION_JSON)

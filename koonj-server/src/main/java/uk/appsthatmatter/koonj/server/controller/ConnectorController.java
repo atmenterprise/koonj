@@ -28,6 +28,13 @@ public class ConnectorController {
         return administration.forProject(ProjectScope.id(), enabledOnly);
     }
 
+    @GetMapping("/catalog")
+    @Operation(summary = "Browse the connector catalog", description = "Every bundle the signed catalog lists, every version, with its download URL (for example a GitHub release asset) and whether this instance has it installed. Browsers download bundles directly from that URL.")
+    @PreAuthorize(PermissionRules.CATALOG_VIEW)
+    public ConnectorAdministration.CatalogView catalog() {
+        return administration.catalogView();
+    }
+
     @PutMapping("/{id}/enabled")
     @Operation(summary = "Enable a connector for this project", description = "Optionally pins an installed version.")
     @PreAuthorize(PermissionRules.CONNECTOR_ENABLE)

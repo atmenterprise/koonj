@@ -181,6 +181,15 @@ describe('connectors API', () => {
     expect(mock.history.delete[0].params).toEqual({ version: '1.0.0' })
   })
 
+  it('reads the catalog with direct download URLs', async () => {
+    mock.onGet('/connectors/catalog').reply(200, { configured: true, error: null, generatedAt: '2026-12-11T00:00:00Z',
+      entries: [{ id: 'gcs', version: '1.0.0', apiVersion: '1.1', displayName: 'GCS', sha256: 'a'.repeat(64), sizeBytes: 1,
+        signerKeyId: 'release', compatible: true, installed: false, descriptor,
+        downloadUrl: 'https://github.com/o/r/releases/download/v1.0.0/gcs-1.0.0.connector.zip' }] })
+    const catalog = await connectorService.getCatalog()
+    expect(catalog.entries[0].downloadUrl).toMatch(/^https:\/\/github\.com\//)
+  })
+
   it('takes storage kind and labels from the server, with a fallback for connectors that are not installed', () => {
     expect(isObjectStorage({ connectorId: 'local', storageKind: 'OBJECT' })).toBe(true)
     expect(isObjectStorage({ connectorId: 'custom-nas', storageKind: 'MOUNTED' })).toBe(false)

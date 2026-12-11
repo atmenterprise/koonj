@@ -3,9 +3,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { queryKeys } from '../../api/hooks/queries'
 import { connectorService } from '../../api/services/connectorService'
 import type { AvailableConnectorDTO, ConnectorSource, InstalledConnectorDTO } from '../../api/types'
+import { useConnectorCatalog } from '../../api/hooks/queries'
+import { CatalogEmpty, ConnectorCatalogList, compareVersions } from './ConnectorCatalog'
 import { ApiPageState } from '../../shared/ui/ApiPageState'
 import { Dialog } from '../../shared/ui/feedback'
-import { Card, EmptyState } from '../../shared/ui/layout'
+import { Card } from '../../shared/ui/layout'
 import { Badge, Button, Icon, bytes, date } from '../../shared/ui/primitives'
 
 const overviewKey = ['admin', 'connectors'] as const
@@ -16,17 +18,9 @@ const sources: Record<ConnectorSource, { label: string; tone: string }> = {
   UPLOAD: { label: 'Uploaded', tone: 'yellow' },
 }
 
-/** Orders versions such as 1.10.0 after 1.9.0. Pre-release ordering is left to the server. */
-function newer(candidate: string, current: string) {
-  const parts = (version: string) => version.split(/[-+]/)[0].split('.').map(Number)
-  const [a, b] = [parts(candidate), parts(current)]
-  for (let i = 0; i < Math.max(a.length, b.length); i++) {
-    if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0)
-  }
-  return false
-}
+const newer = (candidate: string, current: string) => compareVersions(candidate, current) > 0
 
-function capabilities(connector: { descriptor: InstalledConnectorDTO['descriptor'] }) {
+function capabilities(connector: InstalledConnectorDTO) {
   const { kind, coldTiers, archiveSource, archiveTarget } = connector.descriptor.capabilities
   return [kind === 'OBJECT' ? 'Object storage' : 'Mounted storage', archiveSource && 'archive source',
     archiveTarget && 'archive target', coldTiers && 'cold tiers'].filter(Boolean).join(' · ')
@@ -53,7 +47,6 @@ export function ConnectorSettings() {
   if (!overview.data) return <ApiPageState loadingLabel="Loading connectors" error={overview.error ?? undefined}
     retry={() => void overview.refetch()} retrying={overview.isFetching} />
   const { installed, catalog, catalogError, catalogConfigured, uploadAllowed, unsignedAllowed } = overview.data
-  const installedIds = new Set(installed.map(item => item.id))
   const latest = new Map<string, AvailableConnectorDTO>()
   for (const entry of catalog) {
     const current = latest.get(entry.id)
@@ -64,7 +57,6 @@ export function ConnectorSettings() {
     const current = newestInstalled.get(item.id)
     if (!current || newer(item.version, current)) newestInstalled.set(item.id, item.version)
   }
-  const available = [...latest.values()].filter(entry => !installedIds.has(entry.id))
 
   async function uploadBundle(file: File) {
     change.mutate(async () => {
@@ -120,24 +112,14 @@ export function ConnectorSettings() {
     </Card>
 
     <Card id="connectors-catalog" title="Connector catalog" flush
-      description={catalogConfigured ? 'Signed connectors published for this release of Koonj.'
+      description={catalogConfigured ? 'Every signed bundle the catalog publishes. Downloads come straight from the release, such as GitHub.'
         : <>Set <code className="text-xs">KOONJ_CONNECTOR_CATALOG_URL</code> to install connectors from a catalog. Offline deployments upload signed bundles instead.</>}>
       {catalogError ? <p className="px-5 py-4 text-[13px] text-error" role="alert">Could not read the catalog: {catalogError}</p>
-        : available.length ? <ul className="divide-y divide-divider">{available.map(entry =>
-          <li key={entry.id} className="flex flex-wrap items-center gap-3 px-5 py-3">
-            <span className="grid size-8 place-items-center rounded-lg border border-border bg-surface-muted text-muted-foreground">
-              <Icon name={entry.descriptor.capabilities.kind === 'OBJECT' ? 'cloud' : 'drive'} size={15} /></span>
-            <span className="grid min-w-0 flex-1">
-              <strong className="truncate text-[13px] font-medium">{entry.displayName} <span className="font-normal text-muted-foreground">{entry.version}</span></strong>
-              <span className="text-xs text-muted-foreground">{capabilities(entry)} · {bytes(entry.sizeBytes)}
-                {entry.descriptor.presets.length > 1 && ` · ${entry.descriptor.presets.map(preset => preset.displayName).join(', ')}`}</span>
-            </span>
-            <Button size="sm" icon="plus" disabled={change.isPending} onClick={() => change.mutate(async () => {
-              const result = await connectorService.install(entry.id, entry.version)
-              return `Installed ${result.displayName} ${result.version}. Enable it in each project that needs it.`
-            })}>Install</Button>
-          </li>)}</ul>
-          : <EmptyState icon="layers" className="py-6" title={catalogConfigured ? 'Every catalog connector is installed' : 'No catalog configured'} />}
+        : <ConnectorCatalogList entries={catalog} empty={<CatalogEmpty configured={catalogConfigured} />} busy={change.isPending}
+          onInstall={entry => change.mutate(async () => {
+            const result = await connectorService.install(entry.id, entry.version)
+            return `Installed ${result.displayName} ${result.version}. Enable it in each project that needs it.`
+          })} />}
     </Card>
 
     {removing && <Dialog title={`Remove ${removing.displayName} ${removing.version}`} onClose={() => { if (!change.isPending) setRemoving(undefined) }}>
@@ -184,5 +166,17 @@ export function ProjectConnectorSettings({ canEnable }: { canEnable: boolean }) 
             disabled={!canEnable || toggle.isPending} onChange={event => toggle.mutate({ id: item.id, enabled: event.target.checked })} />
             Enabled</label>}
       </li>)}</ul>}
+  </Card>
+}
+
+/** The signed catalog for every project user, with direct downloads. Installing stays on the admin page. */
+export function ConnectorCatalogSettings() {
+  const catalog = useConnectorCatalog()
+  return <Card id="project-connector-catalog" title="Connector catalog" flush
+    description="Signed connector bundles published for Koonj. Download one to review it or to hand it to an administrator.">
+    {!catalog.data ? <ApiPageState loadingLabel="Loading the connector catalog" error={catalog.error ?? undefined}
+      retry={() => void catalog.refetch()} retrying={catalog.isFetching} />
+      : catalog.data.error ? <p className="px-5 py-4 text-[13px] text-error" role="alert">Could not read the catalog: {catalog.data.error}</p>
+      : <ConnectorCatalogList entries={catalog.data.entries} empty={<CatalogEmpty configured={catalog.data.configured} />} />}
   </Card>
 }

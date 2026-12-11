@@ -1100,12 +1100,34 @@ The NFS preset refuses to start unless the path is an NFS mount, so a missing mo
 A connector cannot be removed while connections use it, or while a project is pinned to the version being removed.
 Jobs holding the connector finish before its class loader is released.
 
+### Browse and download connectors
+
+The [connector catalog page](https://atmenterprise.github.io/storage-connectors/) lists every signed bundle and
+version, with download links to the GitHub release that published it. Inside Koonj, once
+`KOONJ_CONNECTOR_CATALOG_URL` is set, every project member sees the same list under **Projects → Connector catalog**,
+and administrators see it under **Administration → Connectors** with **Install**. **Download** opens the bundle's
+GitHub release asset directly; Koonj does not relay the file.
+
+To use the published catalog, set:
+
+```sh
+KOONJ_CONNECTOR_CATALOG_URL=https://atmenterprise.github.io/storage-connectors/catalog.json
+# The base64 line between the BEGIN and END markers of release-keys.pub
+KOONJ_CONNECTOR_TRUSTED_KEYS=<release public key>
+```
+
+GitHub answers release downloads with a redirect to its asset storage on `*.githubusercontent.com`. When Koonj installs
+from the catalog it follows up to five redirects itself, and every hop must be HTTPS and inside
+`KOONJ_STORAGE_HOST_ALLOWLIST`. If you set an allowlist, include `atmenterprise.github.io`, `github.com` and
+`*.githubusercontent.com`. Deployments without internet access can download a bundle elsewhere, compare its SHA-256
+with the catalog, and upload it.
+
 ### Catalog, signatures and hosts
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `KOONJ_CONNECTOR_CATALOG_URL` | — | HTTPS URL of the signed catalog index. Leave empty for offline deployments. |
-| `KOONJ_CONNECTOR_TRUSTED_KEYS` | — | Ed25519 public keys trusted to sign catalogs and bundles, as `keyId=base64,…`. |
+| `KOONJ_CONNECTOR_CATALOG_URL` | — | HTTPS URL of the signed catalog index, such as `https://atmenterprise.github.io/storage-connectors/catalog.json`. Leave empty for offline deployments. |
+| `KOONJ_CONNECTOR_TRUSTED_KEYS` | — | Ed25519 public keys trusted to sign catalogs and bundles: PEM text, or the base64 line of each PEM key, separated by commas. |
 | `KOONJ_CONNECTOR_ALLOW_UNSIGNED` | `false` | Development only. Accepts unsigned catalogs and bundles. |
 | `KOONJ_CONNECTOR_ALLOW_UPLOAD` | `true` | Set `false` to install only from the catalog. Uploads must still be signed. |
 | `KOONJ_CONNECTOR_CACHE_DIR` | `${java.io.tmpdir}/koonj-connectors` | Cache of verified bundles. Compose mounts a volume at `/var/cache/koonj-connectors`. |

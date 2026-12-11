@@ -27,6 +27,7 @@ import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -79,8 +80,16 @@ public class ConnectorAdministration {
                             String sha256, long sizeBytes, String signerKeyId, String installedBy, Instant installedAt,
                             boolean builtIn, boolean inUse, JsonNode descriptor) {}
 
+    /**
+     * A catalog bundle. {@code downloadUrl} is its absolute HTTPS location, such as a GitHub release asset, for
+     * browsers to download directly; it is {@code null} when the catalog gives no HTTPS location.
+     */
     public record Available(String id, String version, String apiVersion, String displayName, String sha256,
-                            long sizeBytes, String signerKeyId, boolean compatible, JsonNode descriptor) {}
+                            long sizeBytes, String signerKeyId, boolean compatible, boolean installed,
+                            String downloadUrl, JsonNode descriptor) {}
+
+    /** The signed catalog as every project user may see it. */
+    public record CatalogView(boolean configured, String error, Instant generatedAt, List<Available> entries) {}
 
     public record Overview(List<Installed> installed, List<Available> catalog, String catalogError,
                            boolean catalogConfigured, boolean uploadAllowed, boolean unsignedAllowed) {}
@@ -100,18 +109,44 @@ public class ConnectorAdministration {
                     item.getSignerKeyId(), item.getInstalledBy(), item.getInstalledAt(), false,
                     used.contains(item.getConnectorId()), tree(item.getDescriptorJson())));
         }
+        var view = catalogView(installed);
+        return new Overview(installed, view.entries(), view.error(), view.configured(), settings.allowUpload(),
+                settings.allowUnsigned());
+    }
+
+    /** Every bundle the signed catalog lists, marked when this instance already has that version. */
+    public CatalogView catalogView() {
+        var installed = new ArrayList<Installed>();
+        registry.builtIn().values().forEach(provider -> installed.add(new Installed(provider.descriptor().id(),
+                provider.descriptor().version(), null, null, "BUILT_IN", null, 0, null, null, null, true, false, null)));
+        installations.findByStatusOrderByConnectorIdAscInstalledAtDesc(ConnectorInstallation.Status.INSTALLED)
+                .forEach(item -> installed.add(new Installed(item.getConnectorId(), item.getVersion(), null, null,
+                        item.getSource().name(), null, 0, null, null, null, false, false, null)));
+        return catalogView(installed);
+    }
+
+    private CatalogView catalogView(List<Installed> installed) {
+        var present = new HashSet<String>();
+        installed.forEach(item -> present.add(item.id() + "@" + item.version()));
         var available = new ArrayList<Available>();
         String error = null;
+        Instant generatedAt = null;
         try {
-            catalog.catalog().ifPresent(found -> found.connectors().forEach(entry -> available.add(new Available(
-                    entry.id(), entry.version(), entry.apiVersion(), entry.displayName(), entry.sha256(), entry.size(),
-                    entry.signerKeyId(), entry.apiVersion() != null && ConnectorApi.supports(entry.apiVersion()),
-                    entry.descriptor()))));
+            var found = catalog.catalog().orElse(null);
+            if (found != null) {
+                generatedAt = found.generatedAt();
+                for (var entry : found.connectors()) {
+                    available.add(new Available(entry.id(), entry.version(), entry.apiVersion(), entry.displayName(),
+                            entry.sha256(), entry.size(), entry.signerKeyId(),
+                            entry.apiVersion() != null && ConnectorApi.supports(entry.apiVersion()),
+                            present.contains(entry.id() + "@" + entry.version()), catalog.downloadUrl(entry),
+                            entry.descriptor()));
+                }
+            }
         } catch (IOException | RuntimeException failure) {
             error = failure.getMessage();
         }
-        return new Overview(installed, available, error, settings.catalogUrl() != null, settings.allowUpload(),
-                settings.allowUnsigned());
+        return new CatalogView(settings.catalogUrl() != null, error, generatedAt, available);
     }
 
     /** Installs (or upgrades to) a catalog version. */

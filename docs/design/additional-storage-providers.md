@@ -49,7 +49,8 @@ storage-connectors (separate repository, own release cycle)
 │   ├── hdfs
 │   ├── sharepoint             SharePoint and OneDrive for Business
 │   └── opendal                Optional, later: long-tail services through Apache OpenDAL (see assessment)
-└── catalog/                   Generates the signed catalog index for releases
+├── catalog/                   Release key and docs for the signed catalog index
+└── ui/                        Public catalog page (React + Vite Maven module), deployed to GitHub Pages
 
 koonj (this repository)
 └── koonj-server
@@ -169,6 +170,7 @@ Class loaders sometimes can't be fully released, for example because of leaked t
 | `POST /api/v1/admin/connectors/{id}/upgrade` | `CONNECTOR_INSTALL` | Upgrade to a newer version |
 | `DELETE /api/v1/admin/connectors/{id}` | `CONNECTOR_INSTALL` | Remove (409 if still referenced) |
 | `GET /api/v1/connectors` | `CATALOG_VIEW` | Connectors enabled in the current project, with descriptors and schemas |
+| `GET /api/v1/connectors/catalog` | `CATALOG_VIEW` | Every bundle in the signed catalog, with its download URL and whether it is installed |
 | `PUT /api/v1/connectors/{id}/enabled` | `CONNECTOR_ENABLE` | Enable or disable in the current project; optionally install from the catalog first |
 
 - Add `CONNECTOR_INSTALL` and `CONNECTOR_ENABLE` to `PermissionRules` and `RolePermissions`, and show them in the UI's role settings. Defaults: install → `KOONJ_ADMIN`, enable → `KOONJ_ADMIN`.
@@ -182,6 +184,7 @@ Class loaders sometimes can't be fully released, for example because of leaked t
   - Install, upgrade and remove actions, with confirmation dialogs that warn that installing runs third-party code.
   - Build it from the shared `DataTable`, `Badge`, `Button`, `Dialog` and `ApiPageState` components.
 - **Project settings → Connectors:** a list of installed connectors with enable toggles. If the user has the permission, also "install from catalog".
+- **Connector catalog view:** every user who can see the project sees every bundle the signed catalog lists, every version, with its size, SHA-256, signer and capabilities. **Download** links go straight to the bundle's release asset on GitHub (see [Distribution](#distribution-releases-and-the-public-catalog)); Koonj never proxies the file. Administrators also get **Install** on the same list.
 - **Storage connection form** (`ConnectionSettings.tsx`):
   - The provider picker lists only the project's enabled connectors and their presets.
   - Option and credential fields are rendered from the descriptor's JSON Schema with the existing form primitives, so a new connector needs no new UI code.
@@ -195,7 +198,7 @@ Each new setting goes into `application.yml`, `deploy/docker/.env.example`, `doc
 
 | Setting | Default | Purpose |
 |---|---|---|
-| `KOONJ_CONNECTOR_CATALOG_URL` | Koonj connectors release index | Where to find available connectors; empty means offline (upload only) |
+| `KOONJ_CONNECTOR_CATALOG_URL` | empty | Where to find available connectors, such as `https://atmenterprise.github.io/storage-connectors/catalog.json`; empty means offline (upload only) |
 | `KOONJ_CONNECTOR_TRUSTED_KEYS` | Koonj release key | Public keys accepted for bundle signatures |
 | `KOONJ_CONNECTOR_ALLOW_UNSIGNED` | `false` | Development only |
 | `KOONJ_CONNECTOR_ALLOW_UPLOAD` | `true` | Let admins upload bundles from outside the catalog |
@@ -218,8 +221,45 @@ Each new setting goes into `application.yml`, `deploy/docker/.env.example`, `doc
 - **The `storage-connectors` repository** has its own CI:
   - Unit tests and the TCK for each connector.
   - Integration tests against disposable services: LocalStack/MinIO, Azurite, `fake-gcs-server`, `atmoz/sftp`, a single-node `apache/hadoop`, an NFS server, and WireMock for Graph.
-- **Releases:** each connector is versioned on its own (tag `azure-blob/1.2.0`). The release publishes Maven artifacts, a signed bundle, and an updated signed catalog index.
+- **Releases:** see [Distribution](#distribution-releases-and-the-public-catalog).
 - **Koonj CI** pins a `storage-connector-api` version and runs a compatibility job that loads the latest bundles of every connector into the runtime.
+
+### Distribution: releases and the public catalog
+
+End users, including people who don't run Koonj, must be able to find and download verified bundles one at a time.
+
+**Where the files live**
+
+| What | Where | Why |
+|---|---|---|
+| Bundles (`<id>-<version>.connector.zip`) | Assets of a GitHub Release, tag `v<version>` | Public repositories serve release assets without signing in, so browsers, `curl` and Koonj can all download them. Release assets can't be replaced silently: a version is published once |
+| `catalog.json`, `catalog.json.sig`, `release-keys.pub` | GitHub Pages, next to the catalog page | A stable HTTPS URL for `KOONJ_CONNECTOR_CATALOG_URL`; each release also attaches a copy |
+| Maven artifacts (API, testkit, bundle tooling, connectors with their `connector` zip classifier) | GitHub Packages (Maven) | For developers building connectors or hosts. GitHub Packages requires a token even to read public Maven packages, so it is not the end-user download location |
+
+**Release workflow** (`storage-connectors/.github/workflows/release.yml`, on a `v*` tag):
+
+1. Set the version from the tag, build and test, and sign every bundle with `CONNECTOR_SIGNING_KEY` (an Actions secret).
+2. Verify each bundle against `catalog/release-keys.pub`, which is committed and is also what hosts trust.
+3. Create the GitHub Release `v<version>` with the bundles attached.
+4. Build the catalog by **merging** the new bundles into the currently published catalog. The previous catalog's signature is verified first. A version that is already listed with a different SHA-256 fails the release, because published versions are immutable.
+5. Sign the catalog, deploy it to GitHub Pages with the catalog page, and publish the Maven artifacts to GitHub Packages.
+
+Bundle URLs in the catalog are absolute release-asset URLs, built from a template (`https://github.com/<owner>/<repo>/releases/download/v{version}/{file}`). Connectors released together share a version. The catalog format already allows independent versions per connector, and the merge keeps older versions listed.
+
+**Catalog page** (`storage-connectors/ui`, served by GitHub Pages):
+
+- A Maven module (`storage-connector-ui`) holding a React + Vite app. It uses the Koonj console's stack and design system: TypeScript, Tailwind CSS 4 with the same design tokens, `class-variance-authority` primitives (`Button`, `Badge`, `Card`), `lucide-react` icons, TanStack Query and the Geist font. Maven runs `npm ci`, the Vitest suite and `vite build` into `ui/target/dist`; `-Dui.skip` skips it.
+- Reads `catalog.json` from the same origin. It is built with relative asset paths, so it works under the Pages `/<repository>/` path.
+- Lists each connector with all its versions: display name, presets, capabilities, API version, size, SHA-256 and signer.
+- **Download** goes straight to the GitHub release asset. The page shows how to check the SHA-256 and how to install the bundle in Koonj.
+- Shows the catalog URL and the release public key so administrators can configure `KOONJ_CONNECTOR_CATALOG_URL` and `KOONJ_CONNECTOR_TRUSTED_KEYS`.
+
+**In Koonj:**
+
+- The server reads the same signed catalog. `GET /api/v1/connectors/catalog` returns every entry, each with its absolute HTTPS download URL resolved against the catalog URL, so the browser downloads directly from GitHub.
+- The UI shows the catalog to every project user, with **Download** links, and to administrators with **Install** as well.
+- Koonj never relays bundle bytes to browsers. Server-side installs still download, check the catalog's SHA-256 and check the bundle signature as before.
+- GitHub redirects release downloads to `*.githubusercontent.com`. The server follows at most five redirects itself, and each hop must be HTTPS without user info and inside `KOONJ_STORAGE_HOST_ALLOWLIST`.
 
 ## Provider matrix
 
@@ -310,6 +350,7 @@ The existing `smb` and `s3` connectors move to the new repository unchanged in b
 6. `feat: hdfs connector`
 7. `feat: sharepoint and onedrive connector`
 8. Optional, later: `feat: opendal connector for long-tail services` (after a benchmark spike, see the Apache OpenDAL assessment)
+9. `feat: release workflow, catalog merge and public catalog page`
 
 **koonj repository**
 1. `feat: connector runtime, registry and bundle store`
@@ -317,6 +358,7 @@ The existing `smb` and `s3` connectors move to the new repository unchanged in b
 3. `feat: connector admin and project APIs with permissions`
 4. `feat: connectors admin page and schema-driven connection form`
 5. `feat: nfs preset for local connector`
+6. `feat: connector catalog view with download links`
 
 ## Assessment: Apache OpenDAL
 

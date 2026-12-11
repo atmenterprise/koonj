@@ -9,6 +9,7 @@ import uk.appsthatmatter.koonj.server.entity.StorageAuthMode;
 import uk.appsthatmatter.koonj.server.entity.StorageConnection;
 import uk.appsthatmatter.koonj.server.repository.ConnectorBundleDataRepository;
 import uk.appsthatmatter.storage.connector.bundle.BundleException;
+import uk.appsthatmatter.storage.connector.bundle.catalog.Catalog;
 import uk.appsthatmatter.storage.connector.bundle.signing.Hashes;
 
 import java.lang.reflect.Proxy;
@@ -154,5 +155,24 @@ class ConnectorRuntimeTest {
         assertThat(restricted.allowsHost("other.example.test")).isFalse();
         assertThatThrownBy(() -> new ConnectorRuntimeSettings("http://catalog.example.test/index.json", "", false, true,
                 cache.toString(), "", false, false)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void catalogDownloadsResolveToHttpsLocationsOnly() throws Exception {
+        var settings = new ConnectorRuntimeSettings("https://owner.github.io/storage-connectors/catalog.json", "",
+                false, true, cache.toString(), "", false, false);
+        var client = new ConnectorCatalogClient(settings);
+        java.util.function.Function<String, Catalog.Entry> entry = url -> new Catalog.Entry("s3", "1.0.0", "1.1",
+                "S3", url, "a".repeat(64), 10, null, null);
+        assertThat(client.downloadUrl(entry.apply(
+                "https://github.com/owner/storage-connectors/releases/download/v1.0.0/s3-1.0.0.connector.zip")))
+                .isEqualTo("https://github.com/owner/storage-connectors/releases/download/v1.0.0/s3-1.0.0.connector.zip");
+        assertThat(client.downloadUrl(entry.apply("bundles/s3-1.0.0.connector.zip")))
+                .isEqualTo("https://owner.github.io/storage-connectors/bundles/s3-1.0.0.connector.zip");
+        assertThat(client.downloadUrl(entry.apply("//user:secret@evil.example/s3.zip"))).isNull();
+        assertThatThrownBy(() -> client.download(entry.apply("//user:secret@evil.example/s3.zip")))
+                .isInstanceOf(BundleException.class).hasMessageContaining("HTTPS");
+        // The catalog itself refuses absolute locations that are not HTTPS.
+        assertThatThrownBy(() -> entry.apply("file:/etc/passwd")).hasMessageContaining("HTTPS");
     }
 }

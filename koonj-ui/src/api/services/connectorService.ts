@@ -1,5 +1,5 @@
 import { apiClient } from '../client'
-import type { ConnectorOverviewDTO, InstalledConnectorDTO, ProjectConnectorDTO } from '../types'
+import type { ConnectorCatalogDTO, ConnectorOverviewDTO, InstalledConnectorDTO, ProjectConnectorDTO } from '../types'
 
 export const connectorService = {
   /** Connectors this project can see. With enabledOnly, only those usable for new connections. */
@@ -9,6 +9,10 @@ export const connectorService = {
   async setEnabled(id: string, enabled: boolean, pinnedVersion: string | null = null) {
     return (await apiClient.put<ProjectConnectorDTO>(`/connectors/${encodeURIComponent(id)}/enabled`,
       { enabled, pinnedVersion })).data
+  },
+  /** Every bundle in the signed catalog, with direct download URLs. */
+  async getCatalog(signal?: AbortSignal) {
+    return (await apiClient.get<ConnectorCatalogDTO>('/connectors/catalog', { signal })).data
   },
   async getOverview(signal?: AbortSignal) {
     return (await apiClient.get<ConnectorOverviewDTO>('/admin/connectors', { signal })).data

@@ -91,7 +91,19 @@ export interface AvailableConnectorDTO {
   sizeBytes: number
   signerKeyId: string | null
   compatible: boolean
-  descriptor: ConnectorDescriptorDTO
+  /** True when this instance already has this exact version. */
+  installed: boolean
+  /** Absolute HTTPS location of the bundle, such as a GitHub release asset; browsers download it directly. */
+  downloadUrl: string | null
+  descriptor: ConnectorDescriptorDTO | null
+}
+
+/** The signed connector catalog, as every project user may browse it. */
+export interface ConnectorCatalogDTO {
+  configured: boolean
+  error: string | null
+  generatedAt: string | null
+  entries: AvailableConnectorDTO[]
 }
 export interface ConnectorOverviewDTO {
   installed: InstalledConnectorDTO[]

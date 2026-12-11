@@ -103,7 +103,7 @@ koonj:
   connectors:
     # Signed connector catalog (HTTPS). Leave empty for offline deployments, which install by upload only.
     catalog-url: ${KOONJ_CONNECTOR_CATALOG_URL:}
-    # Ed25519 public keys trusted to sign catalogs and bundles: "keyId=base64,keyId=base64".
+    # Ed25519 public keys trusted to sign catalogs and bundles: PEM text, or base64 keys separated by commas.
     trusted-keys: ${KOONJ_CONNECTOR_TRUSTED_KEYS:}
     # Development only: accept unsigned catalogs and bundles.
     allow-unsigned: ${KOONJ_CONNECTOR_ALLOW_UNSIGNED:false}
