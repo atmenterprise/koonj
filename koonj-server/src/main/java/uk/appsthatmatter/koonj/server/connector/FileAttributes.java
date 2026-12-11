@@ -8,6 +8,11 @@ public record FileAttributes(String owner, Instant createdAt, Instant lastAccess
                              String createdBy, String lastModifiedBy, String lastAccessedBy) {
     public static final FileAttributes EMPTY = new FileAttributes(null, null, null, null, null, null, null);
 
+    public static FileAttributes of(uk.appsthatmatter.storage.connector.api.storage.FileAttributes attributes) {
+        return new FileAttributes(attributes.owner(), attributes.createdAt(), attributes.lastAccessedAt(),
+                attributes.author(), attributes.createdBy(), attributes.lastModifiedBy(), attributes.lastAccessedBy());
+    }
+
     static FileAttributes from(String owner, Instant createdAt, Instant lastAccessedAt, Map<String, String> metadata) {
         return new FileAttributes(owner, createdAt != null ? createdAt : timestamp(metadata.get("created-at")),
                 lastAccessedAt != null ? lastAccessedAt : timestamp(metadata.get("last-accessed-at")),

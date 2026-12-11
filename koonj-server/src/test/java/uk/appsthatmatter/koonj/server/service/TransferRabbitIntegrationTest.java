@@ -8,12 +8,9 @@ import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Primary;
 import org.springframework.web.server.ResponseStatusException;
 import uk.appsthatmatter.koonj.server.KoonjServerApplication;
-import uk.appsthatmatter.koonj.server.connector.LocalStorageConnector;
-import uk.appsthatmatter.koonj.server.connector.SmbStorageConnector;
-import uk.appsthatmatter.koonj.server.connector.StorageConnectorFactory;
+import uk.appsthatmatter.koonj.server.connectorruntime.LegacyProviders;
 import uk.appsthatmatter.koonj.server.connector.StoragePaths;
 import uk.appsthatmatter.koonj.server.dto.TransferRequest;
 import uk.appsthatmatter.koonj.server.entity.ArchiveMode;
@@ -46,7 +43,7 @@ import static uk.appsthatmatter.koonj.server.entity.TransferJob.Status.*;
 
 @EnabledIfEnvironmentVariable(named = "KOONJ_TRANSFER_IT_POSTGRES_URL", matches = ".+")
 class TransferRabbitIntegrationTest {
-    private static final PhysicalCatalogIntegrationTest.TestBucket OBJECTS = new PhysicalCatalogIntegrationTest.TestBucket();
+    private static final TestBucket OBJECTS = new TestBucket();
 
     @TempDir Path root;
 
@@ -150,10 +147,14 @@ class TransferRabbitIntegrationTest {
 
     private static StorageConnection connection(ConfigurableApplicationContext context, ProviderType provider, String path, UUID project) {
         var connection = new StorageConnection();
-        connection.setAuthMode(provider == ProviderType.MINIO ? StorageAuthMode.SECRET_REF : StorageAuthMode.HOST_IDENTITY);
+        connection.setAuthMode(StorageAuthMode.HOST_IDENTITY);
         connection.setProjectId(project);
         connection.setName(UUID.randomUUID().toString());
+        var mapping = LegacyProviders.of(provider);
         connection.setProviderType(provider);
+        connection.setConnectorId(mapping.connectorId());
+        connection.setPreset(mapping.preset());
+        connection.setOptions(new java.util.HashMap<>());
         connection.setRole(StorageRole.BOTH);
         connection.setBasePathOrBucket(path);
         return context.getBean(StorageConnectionRepository.class).saveAndFlush(connection);
@@ -165,9 +166,8 @@ class TransferRabbitIntegrationTest {
 
     @TestConfiguration
     static class Connectors {
-        @Bean @Primary
-        StorageConnectorFactory integrationConnectors() {
-            return new StorageConnectorFactory(List.of(new LocalStorageConnector(), new SmbStorageConnector(), OBJECTS));
-        }
+        /** Registered as the {@code s3} connector, in place of the real one. */
+        @Bean
+        TestBucket integrationObjects() { return OBJECTS; }
     }
 }

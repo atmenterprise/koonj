@@ -1,62 +1,166 @@
 import { useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { invalidateConnections } from '../../api/hooks/mutations'
-import { isObjectStorage } from '../../api/mappers'
+import { useConnectors } from '../../api/hooks/queries'
 import { connectionService } from '../../api/services/connectionService'
-import { providerTypes, storageRoles, type CreateConnectionRequest, type ProviderType, type StorageConnectionDTO,
-  type StorageRole, type StorageAuthMode, type ConnectionHealthDTO } from '../../api/types'
+import { storageRoles, type ConfigSchemaDTO, type ConnectorDescriptorDTO, type CreateConnectionRequest,
+  type OptionValue, type SchemaProperty, type StorageConnectionDTO, type StorageRole, type StorageAuthMode,
+  type ConnectionHealthDTO } from '../../api/types'
+import { ApiPageState } from '../../shared/ui/ApiPageState'
 import { Dialog } from '../../shared/ui/feedback'
 import { Button } from '../../shared/ui/primitives'
-import { providers, roles } from './StorageConnectivity'
-import { authModes, availableAuthModes, sameStorageSettings } from './storageAuthentication'
+import { roles } from './StorageConnectivity'
+import { authModes, availableAuthModes, connectorIdentities, identityModes, sameStorageSettings,
+  type SelectableAuthMode } from './storageAuthentication'
+
+/** Legacy S3 connections with a custom endpoint were saved as Amazon S3; they move to the custom preset. */
+function initialPreset(connection?: StorageConnectionDTO) {
+  if (connection?.authMode === 'MIGRATION_REQUIRED' && connection.connectorId === 's3'
+    && connection.preset === 'aws' && connection.endpointUrl) return 'custom'
+  return connection?.preset ?? undefined
+}
+
+function locationLabel(descriptor: ConnectorDescriptorDTO) {
+  if (descriptor.capabilities.kind === 'OBJECT') return descriptor.id === 'azure-blob' ? 'Container' : 'Bucket'
+  return descriptor.id === 'smb' ? 'Absolute mount path or Windows UNC share' : 'Absolute root path'
+}
+
+/** Whether the endpoint field applies, and whether it must be filled in. */
+function endpointField(descriptor: ConnectorDescriptorDTO, preset: string) {
+  if (descriptor.capabilities.kind !== 'OBJECT') return undefined
+  if (descriptor.id === 's3') return preset === 'aws' ? undefined : { required: true }
+  return { required: false }
+}
+
+/** JSON Schema patterns are anchored; the HTML pattern attribute anchors on its own. */
+function htmlPattern(pattern?: string) {
+  return pattern?.replace(/^\^\(\?:(.*)\)\$$/, '$1')
+}
+
+/** A text or number input, select or checkbox for one schema property. */
+function SchemaField({ name, property, required, value, prefix, secret }: {
+  name: string; property: SchemaProperty; required: boolean; value?: OptionValue; prefix: string; secret?: boolean
+}) {
+  const field = prefix + name
+  const hint = property.description && <small>{property.description}</small>
+  if (property.type === 'boolean') {
+    return <label className="connection-form-wide check-label">
+      <input name={field} type="checkbox" defaultChecked={value === true || value === 'true'} />{property.title}{hint}
+    </label>
+  }
+  if (property.enum) {
+    return <label>{property.title}<select name={field} required={required} defaultValue={value === undefined ? '' : String(value)}>
+      {!required && <option value="">Provider default</option>}
+      {property.enum.map(item => <option key={item} value={item}>{item}</option>)}
+    </select>{hint}</label>
+  }
+  const writeOnly = secret || property.writeOnly
+  const wide = !writeOnly && (property.maxLength ?? 0) > 1024
+  return <label className={wide ? 'connection-form-wide' : undefined}>
+    {property.title}
+    <input name={field} required={required} autoComplete={writeOnly ? 'new-password' : 'off'}
+      type={writeOnly ? 'password' : property.type === 'integer' ? 'number' : 'text'}
+      min={property.minimum} max={property.maximum} maxLength={property.maxLength} pattern={htmlPattern(property.pattern)}
+      defaultValue={writeOnly || value === undefined ? undefined : String(value)}
+      placeholder={!writeOnly && property.default !== undefined ? String(property.default) : undefined} />
+    {hint}
+  </label>
+}
+
+/** Reads a schema's values from the form. Blank text fields are left out so the connector's defaults apply. */
+function readSchema(form: FormData, schema: ConfigSchemaDTO, prefix: string) {
+  const values: Record<string, OptionValue> = {}
+  for (const [name, property] of Object.entries(schema.properties)) {
+    if (property.type === 'boolean') {
+      values[name] = form.has(prefix + name)
+      continue
+    }
+    const text = String(form.get(prefix + name) ?? '').trim()
+    if (!text) continue
+    values[name] = property.type === 'integer' ? Number(text) : text
+  }
+  return values
+}
 
 export function ConnectionSettings({ connection, onClose }: { connection?: StorageConnectionDTO; onClose: () => void }) {
-  const legacyAwsEndpoint = connection?.authMode === 'MIGRATION_REQUIRED'
-    && connection.providerType === 'AWS_S3' && !!connection.endpointUrl
-  const [provider, setProvider] = useState<ProviderType>(legacyAwsEndpoint ? 'CUSTOM_S3' : connection?.providerType ?? 'LOCAL')
-  const [selectedMode, setSelectedMode] = useState<StorageAuthMode | undefined>(connection?.authMode)
-  const [roleArn, setRoleArn] = useState(connection?.awsRoleArn ?? '')
+  const connectors = useConnectors()
   const options = useQuery({
     queryKey: ['storage-auth-options'],
     queryFn: ({ signal }) => connectionService.getAuthOptions(signal),
   })
+  // Enabled connectors can back new connections; an existing connection keeps showing its own.
+  const usable = (connectors.data ?? []).filter(item => item.enabled || item.id === connection?.connectorId)
+  const [connectorId, setConnectorId] = useState(connection?.connectorId ?? undefined)
+  const [presetId, setPresetId] = useState(initialPreset(connection))
+  const [selectedMode, setSelectedMode] = useState<StorageAuthMode | undefined>(connection?.authMode)
+  const [selectedKind, setSelectedKind] = useState(connection?.credentialKind ?? undefined)
+  const [roleArn, setRoleArn] = useState(connection?.awsRoleArn ?? '')
   const externalId = useMutation({ mutationFn: connectionService.getAwsExternalId })
-  const modes: readonly Exclude<StorageAuthMode, 'MIGRATION_REQUIRED'>[] =
-    availableAuthModes(provider, options.data?.awsDefaultChainAllowed ?? true,
-      options.data?.encryptedCredentialsAvailable ?? false)
-  const authMode = modes.find(mode => mode === selectedMode) ?? modes[0]
-  const displayedExternalId = externalId.variables === roleArn.trim()
-    ? externalId.data?.externalId
-    : connection?.awsRoleArn === roleArn.trim() ? connection?.awsExternalId : undefined
   const [saved, setSaved] = useState(connection)
   const [pending, setPending] = useState<'save' | 'test'>()
   const [health, setHealth] = useState<ConnectionHealthDTO>()
   const [feedback, setFeedback] = useState<{ error: boolean; message: string }>()
   const client = useQueryClient()
-  const objectStorage = isObjectStorage(provider)
+
+  const connector = usable.find(item => item.id === connectorId) ?? usable.find(item => item.id === 'local') ?? usable[0]
+  const descriptor = connector?.descriptor
+  const preset = descriptor?.presets.find(item => item.id === presetId) ?? descriptor?.presets[0]
+  const modes: SelectableAuthMode[] = descriptor && preset ? availableAuthModes(descriptor, preset.id, options.data) : []
+  const authMode = modes.find(mode => mode === selectedMode) ?? modes[0]
+  const identities = descriptor ? connectorIdentities(descriptor, options.data) : []
+  const kind = descriptor?.credentialKinds.find(item => item.id === selectedKind) ?? descriptor?.credentialKinds[0]
   const encrypted = authMode === 'ENCRYPTED_CREDENTIALS'
   const encryptionDisabled = encrypted && options.data?.encryptedCredentialsAvailable !== true
-  const needsCredentials = encrypted && saved?.authMode !== 'ENCRYPTED_CREDENTIALS'
+  const keepsCredentials = saved?.authMode === 'ENCRYPTED_CREDENTIALS' && saved.connectorId === connector?.id
+    && saved.credentialKind === kind?.id
+  const displayedExternalId = externalId.variables === roleArn.trim()
+    ? externalId.data?.externalId
+    : connection?.awsRoleArn === roleArn.trim() ? connection?.awsExternalId : undefined
   const fieldsDisabled = pending !== undefined
+  const endpoint = descriptor && preset ? endpointField(descriptor, preset.id) : undefined
+  const sameTarget = !!saved && saved.connectorId === connector?.id && saved.preset === preset?.id
+  const optionValue = (name: string) => (sameTarget ? saved.options[name] : undefined) ?? preset?.defaults[name]
+    ?? descriptor?.options.properties[name]?.default
+  const title = saved ? 'Edit storage connection' : 'Add storage connection'
+
+  if (!connectors.data) {
+    return <Dialog title={title} className="centered-form-dialog connection-dialog" onClose={onClose}>
+      <div className="dialog-body"><ApiPageState loadingLabel="Loading storage connectors" error={connectors.error ?? undefined}
+        retry={() => void connectors.refetch()} retrying={connectors.isFetching} /></div>
+    </Dialog>
+  }
 
   function readSettings(element: HTMLFormElement): CreateConnectionRequest {
+    if (!connector || !descriptor || !preset || !authMode) throw new Error('Select a storage connector.')
     const form = new FormData(element)
-    const value = (field: string) => String(form.get(field) ?? '')
-    const accessKeyId = value('accessKeyId')
-    const secretAccessKey = value('secretAccessKey')
-    if (encrypted && Boolean(accessKeyId) !== Boolean(secretAccessKey)) {
-      throw new Error('Enter both the access key ID and secret access key.')
+    const value = (field: string) => String(form.get(field) ?? '').trim()
+    let credentials: CreateConnectionRequest['credentials']
+    if (encrypted && kind) {
+      const fields = Object.fromEntries(Object.entries(readSchema(form, kind.fields, 'credential.'))
+        .filter(([, item]) => typeof item !== 'boolean').map(([name, item]) => [name, String(item)]))
+      if (Object.keys(fields).length) {
+        const missing = (kind.fields.required ?? []).filter(name => !fields[name])
+        if (missing.length) {
+          throw new Error(`Enter ${missing.map(name => kind.fields.properties[name]?.title ?? name).join(', ')}.`)
+        }
+        credentials = { kind: kind.id, fields }
+      }
     }
     return {
-      credentials: encrypted && accessKeyId ? { accessKeyId, secretAccessKey } : undefined,
-      name: value('name').trim(), providerType: provider, role: value('role') as StorageRole,
-      basePathOrBucket: value('location').trim(), endpointUrl: value('endpoint').trim() || null,
-      region: value('region').trim() || null, active: form.has('active'),
-      pathStyleAccessEnabled: objectStorage ? form.has('pathStyle') : undefined,
+      credentials,
+      name: value('name'), connectorId: connector.id, preset: preset.id, role: value('role') as StorageRole,
+      basePathOrBucket: value('location'), endpointUrl: endpoint ? value('endpoint') || null : null,
+      options: readSchema(form, descriptor.options, 'option.'), active: form.has('active'),
       authMode,
-      secretRef: authMode === 'SECRET_REF' ? value('secretRef').trim() || undefined : undefined,
+      identityMode: authMode === 'CONNECTOR_IDENTITY' ? value('identityMode') || undefined : undefined,
+      secretRef: authMode === 'SECRET_REF' ? value('secretRef') || undefined : undefined,
       awsRoleArn: authMode === 'AWS_ASSUME_ROLE' ? roleArn.trim() || undefined : undefined,
-      objectPrefix: objectStorage ? value('objectPrefix').trim() || undefined : undefined,
+    }
+  }
+
+  function clearSecrets(form: HTMLFormElement) {
+    for (const element of Array.from(form.elements)) {
+      if (element instanceof HTMLInputElement && element.name.startsWith('credential.')) element.value = ''
     }
   }
 
@@ -73,10 +177,7 @@ export function ConnectionSettings({ connection, onClose }: { connection?: Stora
         ? await connectionService.rotateCredential(saved.id, payload.credentials)
         : saved ? await connectionService.updateConnection(saved.id, payload)
           : await connectionService.createConnection(payload)
-      for (const field of ['accessKeyId', 'secretAccessKey']) {
-        const input = form.elements.namedItem(field)
-        if (input instanceof HTMLInputElement) input.value = ''
-      }
+      clearSecrets(form)
       setSaved(result)
       setHealth(undefined)
       setFeedback({ error: false, message: rotating ? 'Storage credential rotated.' : 'Connection saved.' })
@@ -107,62 +208,84 @@ export function ConnectionSettings({ connection, onClose }: { connection?: Stora
     }
   }
 
-  return <Dialog title={saved ? 'Edit storage connection' : 'Add storage connection'}
-    className="centered-form-dialog connection-dialog" onClose={() => { if (!pending) onClose() }}>
+  const optionFields = Object.entries(descriptor?.options.properties ?? {})
+  // Remount schema fields when the connector or preset changes, so their defaults follow the selection.
+  const schemaKey = `${connector?.id}:${preset?.id}`
+
+  return <Dialog title={title} className="centered-form-dialog connection-dialog" onClose={() => { if (!pending) onClose() }}>
     <form onSubmit={submit} onChange={() => { setHealth(undefined); setFeedback(undefined) }}>
       <div className="dialog-body">
         <fieldset className="connection-form-section" disabled={fieldsDisabled}>
           <legend>Connection details</legend>
           <div className="connection-form-grid">
             <label className="connection-form-wide">Name<input name="name" required maxLength={255} defaultValue={connection?.name} /></label>
-            <label>Provider<select value={provider} onChange={event => {
-              setProvider(event.target.value as ProviderType)
+            <label>Connector<select value={connector?.id ?? ''} onChange={event => {
+              setConnectorId(event.target.value)
+              setPresetId(undefined)
+              setSelectedMode(undefined)
+              setSelectedKind(undefined)
+            }}>
+              {usable.map(item => <option key={item.id} value={item.id}>{item.displayName}</option>)}
+            </select></label>
+            {descriptor && descriptor.presets.length > 1 && <label>Type<select value={preset?.id} onChange={event => {
+              setPresetId(event.target.value)
               setSelectedMode(undefined)
             }}>
-              {providerTypes.map(item => <option key={item} value={item}>{providers[item]}</option>)}
-            </select></label>
+              {descriptor.presets.map(item => <option key={item.id} value={item.id}>{item.displayName}</option>)}
+            </select></label>}
             <label>Role<select name="role" defaultValue={connection?.role ?? 'BOTH'}>
               {storageRoles.map(item => <option key={item} value={item}>{roles[item]}</option>)}
             </select></label>
             <label className="connection-form-wide check-label"><input name="active" type="checkbox" defaultChecked={connection?.active ?? true} />Active</label>
+            {usable.length === 0 && <p className="connection-form-wide connection-form-note">
+              No storage connectors are enabled for this project. Enable one in the project settings.
+            </p>}
           </div>
         </fieldset>
-        <fieldset className="connection-form-section" disabled={fieldsDisabled}>
-          <legend>{objectStorage ? 'Bucket settings' : 'Mount settings'}</legend>
+        {descriptor && <fieldset key={schemaKey} className="connection-form-section" disabled={fieldsDisabled}>
+          <legend>{descriptor.capabilities.kind === 'OBJECT' ? 'Bucket settings' : 'Mount settings'}</legend>
           <div className="connection-form-grid">
-            <label className="connection-form-wide">{objectStorage ? 'Bucket' : provider === 'SMB' ? 'Absolute mount path or Windows UNC share' : 'Absolute root path'}
+            <label className="connection-form-wide">{locationLabel(descriptor)}
               <input name="location" required defaultValue={connection?.basePathOrBucket} /></label>
-            {objectStorage && <>
-              {provider !== 'AWS_S3' && <label>Endpoint URL<input name="endpoint" type="url" required
-                defaultValue={connection?.endpointUrl ?? ''} /></label>}
-              <label>Object prefix<input name="objectPrefix" maxLength={255} defaultValue={connection?.objectPrefix ?? ''} /></label>
-              <label>Region<input name="region" defaultValue={connection?.region ?? ''} placeholder="us-east-1" /></label>
-              <label className="connection-form-wide check-label"><input name="pathStyle" type="checkbox" defaultChecked={connection?.pathStyleAccessEnabled ?? true} />Path-style access</label>
-            </>}
+            {endpoint && <label>Endpoint URL<input name="endpoint" type="url" required={endpoint.required}
+              placeholder={endpoint.required ? undefined : 'Provider default'}
+              defaultValue={connection?.endpointUrl ?? ''} /></label>}
+            {optionFields.map(([name, property]) => <SchemaField key={name} name={name} property={property} prefix="option."
+              required={descriptor.options.required?.includes(name) ?? false} value={optionValue(name)} />)}
+            {preset?.id === 'nfs' && <p className="connection-form-wide connection-form-note">
+              Koonj checks that this path is an NFS mount before using it, so a missing mount cannot fill the local disk.
+            </p>}
           </div>
-        </fieldset>
-        <fieldset className="connection-form-section" disabled={fieldsDisabled}>
+        </fieldset>}
+        {descriptor && <fieldset className="connection-form-section" disabled={fieldsDisabled}>
           <legend>Authentication</legend>
           <div className="connection-form-grid">
             {modes.length > 1
               ? <label>Method<select value={authMode} onChange={event => setSelectedMode(event.target.value as StorageAuthMode)}>
                 {modes.map(mode => <option key={mode} value={mode}>{authModes[mode]}</option>)}
               </select></label>
-              : <p className="connection-form-note">{authModes[authMode]}</p>}
+              : authMode && <p className="connection-form-note">{authModes[authMode]}</p>}
+            {authMode === 'CONNECTOR_IDENTITY' && <label>Identity<select name="identityMode"
+              defaultValue={connection?.identityMode ?? identities[0]}>
+              {identities.map(mode => <option key={mode} value={mode}>{identityModes[mode] ?? mode}</option>)}
+            </select></label>}
             {authMode === 'SECRET_REF' && <label>Secret reference<input name="secretRef" required maxLength={87}
               autoComplete="off" placeholder="aws-sm:archive-storage" defaultValue={connection?.secretRef ?? ''} />
               <small>Use the alias provisioned for this project by your secrets administrator.</small>
             </label>}
-            {encrypted && <>
-              <label>Access key ID<input name="accessKeyId" required={needsCredentials} maxLength={256}
-                autoComplete="off" /></label>
-              <label>Secret access key<input name="secretAccessKey" type="password" required={needsCredentials}
-                maxLength={4096} autoComplete="new-password" /></label>
+            {encrypted && kind && <>
+              {descriptor.credentialKinds.length > 1 && <label>Credential type<select value={kind.id}
+                onChange={event => setSelectedKind(event.target.value)}>
+                {descriptor.credentialKinds.map(item => <option key={item.id} value={item.id}>{item.displayName}</option>)}
+              </select></label>}
+              {Object.entries(kind.fields.properties).map(([name, property]) => <SchemaField key={kind.id + name}
+                name={name} property={property} prefix="credential." secret
+                required={!keepsCredentials && (kind.fields.required?.includes(name) ?? false)} />)}
               {encryptionDisabled && <p className="connection-form-wide connection-form-note">
-                A deployment administrator must configure a wrapping key to enable encrypted access keys.
+                A deployment administrator must configure a wrapping key to enable encrypted credentials.
               </p>}
-              {saved?.authMode === 'ENCRYPTED_CREDENTIALS' && <p className="connection-form-wide connection-form-note">
-                Leave both fields blank to keep the saved keys. Enter replacements to rotate them.
+              {keepsCredentials && <p className="connection-form-wide connection-form-note">
+                Leave the credential fields blank to keep the saved credentials. Enter replacements to rotate them.
               </p>}
             </>}
             {authMode === 'AWS_ASSUME_ROLE' && <>
@@ -180,7 +303,7 @@ export function ConnectionSettings({ connection, onClose }: { connection?: Stora
               Choose a new authentication method to restore access to this connection.
             </p>}
           </div>
-        </fieldset>
+        </fieldset>}
         <div className="connection-form-result" aria-live="polite">
           {feedback && <p className={feedback.error ? 'connection-feedback connection-feedback-error' : 'connection-feedback'}>
             {feedback.message}</p>}
@@ -192,11 +315,11 @@ export function ConnectionSettings({ connection, onClose }: { connection?: Stora
       </div>
       <div className="dialog-footer">
         <Button type="button" disabled={fieldsDisabled} onClick={onClose}>Close</Button>
-        <Button type="button" disabled={fieldsDisabled || encryptionDisabled} onClick={event => {
+        <Button type="button" disabled={fieldsDisabled || encryptionDisabled || !descriptor} onClick={event => {
           if (event.currentTarget.form) void test(event.currentTarget.form)
         }}>{pending === 'test' ? 'Testing…' : 'Test Connection'}</Button>
         <Button type="submit" variant="primary"
-          disabled={fieldsDisabled || encryptionDisabled || (!saved && !health?.healthy)}>
+          disabled={fieldsDisabled || encryptionDisabled || !descriptor || (!saved && !health?.healthy)}>
           {pending === 'save' ? 'Saving…' : 'Save connection'}</Button>
       </div>
     </form>

@@ -83,28 +83,27 @@
             <scope>runtime</scope>
         </dependency>
         <dependency>
-            <groupId>software.amazon.awssdk</groupId>
-            <artifactId>s3</artifactId>
-            <exclusions>
-                <exclusion>
-                    <groupId>commons-logging</groupId>
-                    <artifactId>commons-logging</artifactId>
-                </exclusion>
-            </exclusions>
+            <groupId>uk.appsthatmatter</groupId>
+            <artifactId>storage-connector-api</artifactId>
+            <version>${storage-connectors.version}</version>
         </dependency>
         <dependency>
-            <groupId>software.amazon.awssdk</groupId>
-            <artifactId>s3-transfer-manager</artifactId>
-            <exclusions>
-                <exclusion>
-                    <groupId>commons-logging</groupId>
-                    <artifactId>commons-logging</artifactId>
-                </exclusion>
-            </exclusions>
+            <!-- Built in: archive needs a mounted source, and FUSE and Samba rely on it. -->
+            <groupId>uk.appsthatmatter</groupId>
+            <artifactId>storage-connector-local</artifactId>
+            <version>${storage-connectors.version}</version>
         </dependency>
         <dependency>
-            <groupId>software.amazon.awssdk</groupId>
-            <artifactId>netty-nio-client</artifactId>
+            <groupId>uk.appsthatmatter</groupId>
+            <artifactId>storage-connector-bundle</artifactId>
+            <version>${storage-connectors.version}</version>
+        </dependency>
+        <!-- Tests use the smb connector over local folders; production loads it from its bundle. -->
+        <dependency>
+            <groupId>uk.appsthatmatter</groupId>
+            <artifactId>storage-connector-smb</artifactId>
+            <version>${storage-connectors.version}</version>
+            <scope>test</scope>
         </dependency>
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
@@ -164,6 +163,40 @@
             </resource>
         </resources>
         <plugins>
+            <plugin>
+                <!-- Bootstrap bundles: installed automatically only where existing connections use them. -->
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-dependency-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>bootstrap-connectors</id>
+                        <phase>generate-resources</phase>
+                        <goals><goal>copy</goal></goals>
+                        <configuration>
+                            <outputDirectory>${project.build.outputDirectory}/connectors/bootstrap</outputDirectory>
+                            <stripVersion>true</stripVersion>
+                            <artifactItems>
+                                <artifactItem>
+                                    <groupId>uk.appsthatmatter</groupId>
+                                    <artifactId>storage-connector-smb</artifactId>
+                                    <version>${storage-connectors.version}</version>
+                                    <classifier>connector</classifier>
+                                    <type>zip</type>
+                                    <destFileName>smb.connector.zip</destFileName>
+                                </artifactItem>
+                                <artifactItem>
+                                    <groupId>uk.appsthatmatter</groupId>
+                                    <artifactId>storage-connector-s3</artifactId>
+                                    <version>${storage-connectors.version}</version>
+                                    <classifier>connector</classifier>
+                                    <type>zip</type>
+                                    <destFileName>s3.connector.zip</destFileName>
+                                </artifactItem>
+                            </artifactItems>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>

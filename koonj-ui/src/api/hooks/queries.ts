@@ -2,6 +2,7 @@ import { queryOptions, useQuery } from '@tanstack/react-query'
 import { catalogTablePage, isActiveJob } from '../mappers'
 import { catalogService } from '../services/catalogService'
 import { connectionService } from '../services/connectionService'
+import { connectorService } from '../services/connectorService'
 import { transferService } from '../services/transferService'
 import { managementService } from '../services/managementService'
 import type { CatalogParams, PageResponse, TransferJobDTO } from '../types'
@@ -13,6 +14,14 @@ export const queryKeys = {
   files: ['catalog', 'files'] as const,
   jobs: ['transfers', 'jobs'] as const,
   temperaturePolicy: ['management', 'temperature-policy'] as const,
+  connectors: ['connectors'] as const,
+}
+
+/** Connector descriptors for this project. They drive the connection form. */
+export function useConnectors(enabledOnly = false) {
+  return useQuery({ queryKey: [...queryKeys.connectors, { enabledOnly }], staleTime: 60_000,
+    meta: { errorTitle: 'Could not load storage connectors' },
+    queryFn: ({ signal }) => connectorService.getProjectConnectors(enabledOnly, signal) })
 }
 
 export function useConnections() {

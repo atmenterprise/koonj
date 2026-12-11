@@ -100,6 +100,9 @@ class McpIntegrationTest {
                 assertThat(admin.tools().findValuesAsText("name"))
                         .contains("search_catalog_files", "get_job_status", "control_job");
                 assertThat(viewer.tools().findValuesAsText("name")).contains("search_catalog_files").doesNotContain("queue_archive");
+                var connectors = payload(viewer.call("list_connectors", Map.of()));
+                assertThat(connectors.findValuesAsText("id")).contains("local");
+                assertThat(admin.tools().findValuesAsText("name")).noneMatch(name -> name.contains("install"));
                 var denied = viewer.call("queue_archive", Map.of());
                 assertThat(denied.path("isError").asBoolean()).isTrue();
                 assertThat(denied.path("content").get(0).path("text").asText())
@@ -137,6 +140,8 @@ class McpIntegrationTest {
         location.setName("Mount");
         location.setProjectId(project);
         location.setProviderType(ProviderType.LOCAL);
+        location.setConnectorId("local");
+        location.setPreset("local");
         location.setRole(StorageRole.SOURCE);
         location.setBasePathOrBucket(locationPath.toString());
         location.setActive(true);

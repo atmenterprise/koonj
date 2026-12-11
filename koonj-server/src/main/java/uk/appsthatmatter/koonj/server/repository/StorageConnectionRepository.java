@@ -19,6 +19,16 @@ public interface StorageConnectionRepository extends JpaRepository<StorageConnec
     Optional<StorageConnection> findByIdAndProjectId(UUID id, UUID projectId);
     boolean existsByIdAndProjectId(UUID id, UUID projectId);
 
+    boolean existsByConnectorId(String connectorId);
+
+    boolean existsByProjectIdAndConnectorId(UUID projectId, String connectorId);
+
+    @Query("select distinct c.projectId from StorageConnection c where c.connectorId = :connectorId")
+    List<UUID> projectsUsing(String connectorId);
+
+    @Query("select distinct c.connectorId from StorageConnection c where c.connectorId is not null")
+    List<String> connectorIdsInUse();
+
     @Query("""
             select c.id from StorageConnection c
             where c.projectId = :projectId and c.active = true and c.role <> uk.appsthatmatter.koonj.server.entity.StorageRole.TARGET

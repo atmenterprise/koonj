@@ -44,6 +44,12 @@ jobs:
           distribution: 'temurin'
           cache: 'maven'
 
+      - name: Install storage connectors
+        uses: ./.github/actions/storage-connectors
+        with:
+          ref: ${{ vars.STORAGE_CONNECTORS_REF || 'main' }}
+          token: ${{ secrets.STORAGE_CONNECTORS_TOKEN || github.token }}
+
       - name: Run Backend Tests
         env:
           KOONJ_TEST_RABBITMQ: 'true'
@@ -119,6 +125,12 @@ jobs:
           distribution: 'temurin'
           cache: 'maven'
 
+      - name: Install storage connectors
+        uses: ./.github/actions/storage-connectors
+        with:
+          ref: ${{ vars.STORAGE_CONNECTORS_REF || 'main' }}
+          token: ${{ secrets.STORAGE_CONNECTORS_TOKEN || github.token }}
+
       - name: Set up Node.js 22
         uses: actions/setup-node@v4
         with:
@@ -191,6 +203,12 @@ jobs:
             echo "CLI bundle compose must pull published images" >&2; exit 1
           fi
           grep -q '^KOONJ_VERSION=[0-9]' .env.example
+          for setting in KOONJ_CONNECTOR_CATALOG_URL KOONJ_CONNECTOR_TRUSTED_KEYS KOONJ_CONNECTOR_ALLOW_UNSIGNED \
+              KOONJ_CONNECTOR_ALLOW_UPLOAD KOONJ_STORAGE_HOST_ALLOWLIST KOONJ_AZURE_ALLOW_DEFAULT_CREDENTIAL KOONJ_GCP_ALLOW_ADC; do
+            grep -q "^${setting}=" .env.example || { echo "Missing ${setting} in .env.example" >&2; exit 1; }
+            grep -q "${setting}" docker-compose.yml || { echo "Missing ${setting} in docker-compose.yml" >&2; exit 1; }
+          done
+          grep -q '^KOONJ_CONNECTOR_ALLOW_UNSIGNED=false' .env.example
           docker compose --env-file .env.example --profile smb -f docker-compose.yml config -q
           OPENOBSERVE_ROOT_EMAIL=ci@example.com OPENOBSERVE_ROOT_PASSWORD=ci-config-only \
             OPENOBSERVE_AUTHORIZATION='Basic Y2k=' \

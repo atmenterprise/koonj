@@ -14,11 +14,20 @@ import uk.appsthatmatter.koonj.server.repository.*;
 import uk.appsthatmatter.koonj.server.storageauth.StorageAuthentication;
 import uk.appsthatmatter.koonj.server.storageauth.StorageCredentialEncryption;
 import uk.appsthatmatter.koonj.server.storageauth.CredentialTarget;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import uk.appsthatmatter.koonj.server.connectorruntime.ConnectorRegistry;
+import uk.appsthatmatter.koonj.server.connectorruntime.LegacyProviders;
+import uk.appsthatmatter.koonj.server.connectorruntime.ProjectConnectors;
+import uk.appsthatmatter.koonj.server.connectorruntime.StorageConnectors;
+import uk.appsthatmatter.koonj.server.storageauth.StorageCredentialFactory;
+import uk.appsthatmatter.storage.connector.api.StorageException;
+import uk.appsthatmatter.storage.connector.api.credential.CredentialMaterial;
+import uk.appsthatmatter.storage.connector.api.descriptor.ConnectorDescriptor;
+import uk.appsthatmatter.storage.connector.api.descriptor.CredentialKind;
 
 import java.io.IOException;
-import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -28,20 +37,29 @@ public class ConnectionService {
     private final StorageConnectionRepository connections;
     private final FileMetadataRepository files;
     private final TransferJobRepository jobs;
-    private final StorageConnectorFactory connectors;
+    /** Options that are part of where a connection's files live. */
+    private static final List<String> LOCATION_OPTIONS = List.of("prefix", "region");
+    private final StorageConnectors connectors;
+    private final ConnectorRegistry registry;
+    private final ProjectConnectors projectConnectors;
+    private final StorageCredentialFactory credentialFactory;
     private final CatalogAnnotationRepository annotations;
     private final CatalogFavoriteRepository favorites;
     private final StorageAuthentication authentication;
     private final StorageCredentialEncryption encryption;
 
     public ConnectionService(StorageConnectionRepository connections, FileMetadataRepository files,
-                             TransferJobRepository jobs, StorageConnectorFactory connectors,
+                             TransferJobRepository jobs, StorageConnectors connectors, ConnectorRegistry registry,
+                             ProjectConnectors projectConnectors, StorageCredentialFactory credentialFactory,
                              CatalogAnnotationRepository annotations, CatalogFavoriteRepository favorites,
                              StorageAuthentication authentication, StorageCredentialEncryption encryption) {
         this.connections = connections;
         this.files = files;
         this.jobs = jobs;
         this.connectors = connectors;
+        this.registry = registry;
+        this.projectConnectors = projectConnectors;
+        this.credentialFactory = credentialFactory;
         this.annotations = annotations;
         this.favorites = favorites;
         this.authentication = authentication;
@@ -60,18 +78,26 @@ public class ConnectionService {
     }
 
     public List<ConnectionResponse> list() {
-        return connections.findByProjectIdOrderByNameAsc(ProjectScope.id()).stream().map(ConnectionResponse::from).toList();
+        return connections.findByProjectIdOrderByNameAsc(ProjectScope.id()).stream().map(connection -> ConnectionResponse.from(connection, view(connection))).toList();
     }
 
     public List<StorageLocationStatus> statusLocations() {
-        return connections.findByProjectIdOrderByNameAsc(ProjectScope.id()).stream().map(StorageLocationStatus::from).toList();
+        return connections.findByProjectIdOrderByNameAsc(ProjectScope.id()).stream().map(connection -> StorageLocationStatus.from(connection, view(connection))).toList();
     }
 
     public List<CatalogLocationResponse> catalogLocations() {
         return connections.findByProjectIdOrderByNameAsc(ProjectScope.id()).stream().map(connection -> {
-            boolean objectStorage = connectors.resolve(connection.getProviderType()).objectStorage();
-            return new CatalogLocationResponse(connection.getId(), connection.getName(), connection.getProviderType(),
-                    connection.getRole(), objectStorage ? connection.getBasePathOrBucket() : null, connection.isActive());
+            boolean archiveTarget;
+            try {
+                archiveTarget = connectors.resolve(connection).archiveTarget();
+            } catch (StorageException unavailable) {
+                archiveTarget = false;
+            }
+            var view = view(connection);
+            return new CatalogLocationResponse(connection.getId(), connection.getName(), connection.getConnectorId(),
+                    connection.getPreset(), view == null ? connection.getConnectorId() : view.presetName(),
+                    view == null ? null : view.storageKind(), connection.getProviderType(), connection.getRole(),
+                    archiveTarget ? connection.getBasePathOrBucket() : null, connection.isActive());
         }).toList();
     }
 
@@ -79,14 +105,15 @@ public class ConnectionService {
     public ConnectionResponse create(ConnectionRequest request) {
         var connection = new StorageConnection();
         connection.setProjectId(ProjectScope.id());
-        applySettings(connection, request);
+        var descriptor = applySettings(connection, request);
         if (connection.getAuthMode() == StorageAuthMode.ENCRYPTED_CREDENTIALS) {
             requireSubmittedCredentials(request.credentials());
             // Bind the credential to its final ID before Hibernate captures the insert state.
             connection.setId(UUID.randomUUID());
-            replaceCredential(connection, request.credentials());
+            replaceCredential(connection, descriptor, request.credentials());
         }
-        return ConnectionResponse.from(connections.saveAndFlush(connection));
+        var created = connections.saveAndFlush(connection);
+        return ConnectionResponse.from(created, view(created));
     }
 
     @Transactional
@@ -94,30 +121,37 @@ public class ConnectionService {
         StorageConnection existing = storageForUpdate(id);
         requireIdle(id);
         boolean migrating = existing.getAuthMode() == StorageAuthMode.MIGRATION_REQUIRED;
-        boolean reclassifyingS3 = migrating && existing.getProviderType() == ProviderType.AWS_S3
-                && existing.getEndpointUrl() != null && request.providerType() == ProviderType.CUSTOM_S3;
-        if (referenced(id) && ((!reclassifyingS3 && existing.getProviderType() != request.providerType())
+        Draft draft = draft(existing, request);
+        boolean reclassifyingS3 = migrating && LegacyProviders.S3.equals(existing.getConnectorId())
+                && "aws".equals(existing.getPreset()) && existing.getEndpointUrl() != null
+                && LegacyProviders.S3.equals(draft.connectorId()) && "custom".equals(draft.preset());
+        Map<String, Object> previousOptions = existing.getOptions() == null ? Map.of() : existing.getOptions();
+        if (referenced(id) && ((!reclassifyingS3 && (!existing.getConnectorId().equals(draft.connectorId())
+                        || draft.preset() != null && !draft.preset().equals(existing.getPreset())))
                 || !existing.getBasePathOrBucket().equals(request.basePathOrBucket())
                 || !Objects.equals(existing.getEndpointUrl(), optional(request.endpointUrl()))
-                || !Objects.equals(existing.getRegion(), optional(request.region()))
-                || !Objects.equals(existing.getObjectPrefix(), prefix(request.objectPrefix())))) {
+                || LOCATION_OPTIONS.stream().anyMatch(option ->
+                        !Objects.equals(previousOptions.get(option), draft.options().get(option))))) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Register a new connection to change the storage location of cataloged files");
         }
         CredentialTarget previousTarget = CredentialTarget.from(existing);
-        applySettings(existing, request);
+        var descriptor = applySettings(existing, request);
         if (existing.getAuthMode() == StorageAuthMode.ENCRYPTED_CREDENTIALS) {
             if (request.credentials() != null) {
                 checkProbe(existing, request.credentials());
-                replaceCredential(existing, request.credentials());
+                replaceCredential(existing, descriptor, request.credentials());
             } else if (existing.getCredentialEnvelope() == null || !previousTarget.equals(CredentialTarget.from(existing))) {
                 throw new IllegalArgumentException("Enter new credentials for this storage target");
             }
         } else {
             existing.setCredentialEnvelope(null);
+            existing.setCredentialKind(null);
             if (migrating) checkProbe(existing, null);
         }
-        return ConnectionResponse.from(connections.saveAndFlush(existing));
+        var saved = connections.saveAndFlush(existing);
+        registry.evict(id);
+        return ConnectionResponse.from(saved, view(saved));
     }
 
     @Transactional
@@ -127,9 +161,18 @@ public class ConnectionService {
             throw new IllegalArgumentException("Select encrypted credentials before rotating this connection");
         }
         requireEncryption();
+        ConnectorDescriptor descriptor;
+        try {
+            descriptor = registry.descriptor(existing);
+        } catch (StorageException unavailable) {
+            throw new IllegalArgumentException(unavailable.getMessage());
+        }
+        credentialKind(descriptor, input);
         checkProbe(existing, input);
-        replaceCredential(existing, input);
-        return ConnectionResponse.from(connections.saveAndFlush(existing));
+        replaceCredential(existing, descriptor, input);
+        var saved = connections.saveAndFlush(existing);
+        registry.evict(id);
+        return ConnectionResponse.from(saved, view(saved));
     }
 
     private void checkProbe(StorageConnection connection, StorageCredentialInput input) {
@@ -139,8 +182,9 @@ public class ConnectionService {
         }
     }
 
-    private void replaceCredential(StorageConnection connection, StorageCredentialInput input) {
-        connection.setCredentialEnvelope(encryption.encrypt(CredentialTarget.from(connection), input));
+    private void replaceCredential(StorageConnection connection, ConnectorDescriptor descriptor, StorageCredentialInput input) {
+        connection.setCredentialKind(credentialKind(descriptor, input));
+        connection.setCredentialEnvelope(encryption.encrypt(CredentialTarget.from(connection), input.resolvedFields()));
         LOG.info("Encrypted storage credential prepared project={} connection={}", connection.getProjectId(), connection.getId());
     }
 
@@ -149,7 +193,7 @@ public class ConnectionService {
     }
 
     private static void requireSubmittedCredentials(StorageCredentialInput input) {
-        if (input == null) throw new IllegalArgumentException("Enter the storage access key ID and secret access key");
+        if (input == null) throw new IllegalArgumentException("Enter the storage credentials");
     }
 
     @Transactional
@@ -161,6 +205,7 @@ public class ConnectionService {
         annotations.deleteByConnectionId(id);
         favorites.deleteByConnectionId(id);
         connections.delete(connection);
+        registry.evict(id);
     }
 
     private StorageConnection storageForUpdate(UUID id) {
@@ -182,8 +227,9 @@ public class ConnectionService {
     public ConnectionHealth connectivity(UUID id) {
         StorageConnection connection = get(id);
         if (!connection.isActive()) return new ConnectionHealth(id, false, "Connection is inactive");
-        var connector = connectors.resolve(connection.getProviderType());
+        StorageConnector connector;
         try {
+            connector = connectors.resolve(connection);
             connector.checkConnectivity(connection);
         } catch (IOException | RuntimeException failure) {
             LOG.error("Connectivity check failed for storage connection {} ({})", id, failure.getClass().getName());
@@ -212,6 +258,11 @@ public class ConnectionService {
         return authentication.allowsDefaultChain();
     }
 
+    /** Whether connections may use a connector identity mode such as {@code gcp-adc}. */
+    public boolean allowsIdentity(String mode) {
+        return authentication.allowsIdentity(mode);
+    }
+
     public boolean encryptedCredentialsAvailable() {
         return encryption.enabled();
     }
@@ -236,40 +287,139 @@ public class ConnectionService {
 
     private ConnectionHealth probe(StorageConnection connection, StorageCredentialInput input) {
         try {
-            var connector = connectors.resolve(connection.getProviderType());
-            if (input == null) connector.testConnection(connection);
-            else connector.testConnection(connection, AwsBasicCredentials.create(input.accessKeyId(), input.secretAccessKey()));
+            var connector = connectors.resolve(connection);
+            if (input != null) {
+                connector.testConnection(connection, CredentialMaterial.secrets(input.resolvedKind(), input.resolvedFields()));
+            } else if (connection.getId() == null || connection.getAuthMode() == StorageAuthMode.MIGRATION_REQUIRED) {
+                try (var stored = credentialFactory.create(connection)) {
+                    connector.testConnection(connection, stored.material());
+                }
+            } else {
+                connector.testConnection(connection);
+            }
             return new ConnectionHealth(connection.getId(), true, "Storage access verified");
         } catch (IOException | RuntimeException failure) {
-            LOG.error("Storage access test failed for provider {} and connection {} ({})",
-                    connection.getProviderType(), connection.getId(), failure.getClass().getName());
+            LOG.error("Storage access test failed for connector {} and connection {} ({})",
+                    connection.getConnectorId(), connection.getId(), failure.getClass().getName());
             return new ConnectionHealth(connection.getId(), false, StorageErrors.describe(failure));
         }
     }
 
-    private void applySettings(StorageConnection connection, ConnectionRequest request) {
-        ProviderType provider = request.providerType();
-        boolean objectStorage = connectors.resolve(provider).objectStorage();
-        authentication.configure(connection, request, objectStorage);
-        if (connection.getAuthMode() == StorageAuthMode.ENCRYPTED_CREDENTIALS) requireEncryption();
-        if (!objectStorage) {
-            if (request.objectPrefix() != null || request.region() != null) {
+    /** The connector's name for this connection's preset and its storage kind, or {@code null} if not installed. */
+    private ConnectorView view(StorageConnection connection) {
+        try {
+            var descriptor = registry.descriptor(connection);
+            var preset = descriptor.preset(connection.getPreset());
+            return new ConnectorView(preset == null ? descriptor.displayName() : preset.displayName(),
+                    descriptor.capabilities().kind().name());
+        } catch (StorageException | RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    /** Maps a request onto the connector model, translating the legacy provider type and S3 fields. */
+    private Draft draft(StorageConnection existing, ConnectionRequest request) {
+        String connectorId = request.connectorId();
+        String preset = request.preset();
+        var options = new LinkedHashMap<String, Object>();
+        if (request.options() != null) {
+            request.options().forEach((name, value) -> {
+                if (value != null && !(value instanceof String text && text.isBlank())) options.put(name, value);
+            });
+        }
+        boolean legacyFields = request.region() != null || request.objectPrefix() != null
+                || request.pathStyleAccessEnabled() != null;
+        if (request.providerType() != null) {
+            var mapping = LegacyProviders.of(request.providerType());
+            if (connectorId != null && !connectorId.equals(mapping.connectorId())
+                    || preset != null && !preset.equals(mapping.preset())) {
+                throw new IllegalArgumentException("The provider type does not match the connector and preset");
+            }
+            connectorId = mapping.connectorId();
+            preset = mapping.preset();
+            if (LegacyProviders.S3.equals(connectorId)) {
+                if (optional(request.region()) != null) options.put("region", request.region());
+                if (request.objectPrefix() != null) options.put("prefix", prefix(request.objectPrefix()));
+                boolean pathStyle = request.pathStyleAccessEnabled() != null ? request.pathStyleAccessEnabled()
+                        : existing.getConnectorId() == null || !Boolean.FALSE.equals(existing.getOptions().get("pathStyle"));
+                options.put("pathStyle", pathStyle);
+            } else if (optional(request.region()) != null || request.objectPrefix() != null) {
                 throw new IllegalArgumentException("Mounted storage accepts only filesystem settings");
             }
-            if (provider == ProviderType.SMB) SmbStorageConnector.validateShare(request.basePathOrBucket());
-            else if (!Path.of(request.basePathOrBucket()).isAbsolute()) {
-                throw new IllegalArgumentException("Mounted storage requires an absolute root path");
-            }
+        } else if (legacyFields) {
+            throw new IllegalArgumentException("Send region, prefix and path style as connector options");
         }
+        if (connectorId == null) throw new IllegalArgumentException("Select a storage connector");
+        if (options.get("prefix") instanceof String text) options.put("prefix", prefix(text));
+        return new Draft(connectorId, preset, options);
+    }
+
+    private record Draft(String connectorId, String preset, Map<String, Object> options) {}
+
+    private ConnectorDescriptor applySettings(StorageConnection connection, ConnectionRequest request) {
+        Draft draft = draft(connection, request);
+        UUID project = connection.getProjectId();
+        if (!registry.isBuiltIn(draft.connectorId()) && !projectConnectors.enabled(project, draft.connectorId())) {
+            throw new IllegalArgumentException("Connector " + draft.connectorId() + " is not enabled for this project");
+        }
+        ConnectorDescriptor descriptor;
+        try {
+            descriptor = registry.resolve(draft.connectorId(), project).descriptor();
+        } catch (StorageException unavailable) {
+            throw new IllegalArgumentException(unavailable.getMessage());
+        }
+        var preset = descriptor.preset(draft.preset());
+        if (preset == null) throw new IllegalArgumentException("Select a preset of the " + descriptor.displayName() + " connector");
+        String prefix = draft.options().get("prefix") instanceof String text ? text : null;
+        StorageCredentialInput input = request.credentials();
+        authentication.configure(connection, new StorageAuthentication.Settings(draft.connectorId(), preset.id(),
+                optional(request.endpointUrl()), prefix, request.authMode(), optional(request.identityMode()),
+                request.secretRef(), request.awsRoleArn(), input != null), descriptor);
+        if (connection.getAuthMode() == StorageAuthMode.ENCRYPTED_CREDENTIALS) requireEncryption();
+        if (input != null) credentialKind(descriptor, input);
+
         connection.setName(request.name());
-        connection.setProviderType(provider);
+        connection.setConnectorId(draft.connectorId());
+        connection.setPreset(preset.id());
+        connection.setProviderType(LegacyProviders.type(draft.connectorId(), preset.id()).orElse(null));
+        connection.setOptions(new LinkedHashMap<>(draft.options()));
         connection.setRole(request.role());
         connection.setBasePathOrBucket(request.basePathOrBucket());
-        connection.setEndpointUrl(request.endpointUrl());
-        connection.setRegion(optional(request.region()));
-        connection.setObjectPrefix(prefix(request.objectPrefix()));
-        if (request.pathStyleAccessEnabled() != null) connection.setPathStyleAccessEnabled(request.pathStyleAccessEnabled());
+        connection.setEndpointUrl(optional(request.endpointUrl()));
         if (request.active() != null) connection.setActive(request.active());
+
+        CredentialMaterial material = switch (connection.getAuthMode()) {
+            case HOST_IDENTITY -> CredentialMaterial.none();
+            case AWS_DEFAULT_CHAIN -> CredentialMaterial.identity(StorageAuthentication.AWS_DEFAULT_CHAIN);
+            case CONNECTOR_IDENTITY -> CredentialMaterial.identity(connection.getIdentityMode());
+            default -> null;
+        };
+        var problems = descriptor.validate(storageConfig(connection), material);
+        if (problems.isEmpty()) {
+            try {
+                problems = registry.resolve(draft.connectorId(), project).provider().validate(storageConfig(connection), material);
+            } catch (StorageException unavailable) {
+                throw new IllegalArgumentException(unavailable.getMessage());
+            }
+        }
+        if (!problems.isEmpty()) throw new IllegalArgumentException(String.join("; ", problems));
+        return descriptor;
+    }
+
+    private static uk.appsthatmatter.storage.connector.api.config.ConnectionConfig storageConfig(StorageConnection connection) {
+        return new uk.appsthatmatter.storage.connector.api.config.ConnectionConfig(null, connection.getPreset(),
+                connection.getBasePathOrBucket(), connection.getEndpointUrl(), connection.getOptions(),
+                uk.appsthatmatter.storage.connector.api.config.AccessRole.READ_WRITE);
+    }
+
+    /** Checks submitted credentials against the connector's credential kind and returns the kind. */
+    private static String credentialKind(ConnectorDescriptor descriptor, StorageCredentialInput input) {
+        String kind = input.resolvedKind();
+        CredentialKind declared = descriptor.credentialKind(kind);
+        if (declared == null) throw new IllegalArgumentException("The connector does not accept " + kind + " credentials");
+        var problems = declared.fields().validate(input.resolvedFields());
+        if (!problems.isEmpty()) throw new IllegalArgumentException(String.join("; ", problems));
+        return kind;
     }
 
     private static String prefix(String value) {

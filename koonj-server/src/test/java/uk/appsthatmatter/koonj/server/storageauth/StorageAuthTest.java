@@ -1,23 +1,28 @@
 package uk.appsthatmatter.koonj.server.storageauth;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.sun.net.httpserver.HttpExchange;
-import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import uk.appsthatmatter.koonj.server.connectorruntime.ConnectorRuntimeSettings;
 import uk.appsthatmatter.koonj.server.dto.StorageCredentialInput;
-import software.amazon.awssdk.services.s3.model.S3Exception;
-import uk.appsthatmatter.koonj.server.connector.S3CompatibleStorageConnector;
 import uk.appsthatmatter.koonj.server.entity.ProviderType;
 import uk.appsthatmatter.koonj.server.entity.StorageAuthMode;
 import uk.appsthatmatter.koonj.server.entity.StorageConnection;
 import uk.appsthatmatter.koonj.server.security.ProjectScope;
-import software.amazon.awssdk.auth.credentials.AwsSessionCredentials;
+import uk.appsthatmatter.storage.connector.api.ConnectorApi;
+import uk.appsthatmatter.storage.connector.api.config.ConfigField;
+import uk.appsthatmatter.storage.connector.api.config.ConfigSchema;
+import uk.appsthatmatter.storage.connector.api.credential.CredentialMaterial;
+import uk.appsthatmatter.storage.connector.api.credential.CredentialUnavailableException;
+import uk.appsthatmatter.storage.connector.api.descriptor.ConnectorCapabilities;
+import uk.appsthatmatter.storage.connector.api.descriptor.ConnectorDescriptor;
+import uk.appsthatmatter.storage.connector.api.descriptor.CredentialKind;
+import uk.appsthatmatter.storage.connector.api.descriptor.Preset;
+import uk.appsthatmatter.storage.connector.api.descriptor.StorageKind;
+import uk.appsthatmatter.storage.connector.api.descriptor.StubStrategy;
 
 import java.io.IOException;
-import java.io.ByteArrayInputStream;
-import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
@@ -26,8 +31,9 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.Base64;
 import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -37,28 +43,51 @@ class StorageAuthTest {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final UUID PROJECT = UUID.randomUUID();
     private static final String ENDPOINT = "https://archive.example.test";
+    private static CredentialTarget target(String endpoint, Map<String, Object> options) {
+        var connection = new StorageConnection();
+        connection.setProjectId(PROJECT);
+        connection.setId(UUID.fromString("00000000-0000-0000-0000-0000000000aa"));
+        connection.setConnectorId("s3");
+        connection.setPreset("minio");
+        connection.setProviderType(ProviderType.MINIO);
+        connection.setBasePathOrBucket("archive");
+        connection.setEndpointUrl(endpoint);
+        connection.setOptions(new java.util.LinkedHashMap<>(options));
+        connection.setCredentialKind("access-keys");
+        return CredentialTarget.from(connection);
+    }
+
     @Test
-    void envelopesBindToProjectConnectionAndTargetAndSurviveKeyRotation() throws Exception {
+    void envelopesBindToProjectConnectionConnectorAndTargetAndSurviveKeyRotation() throws Exception {
         var kms = new AwsKmsWrappingKeys("", "");
         String first = "first:" + fixtureKey((byte) 1);
         String second = "next:" + fixtureKey((byte) 2);
         var old = new StorageCredentialEncryption(JSON, kms, "local", "first", first);
         var current = new StorageCredentialEncryption(JSON, kms, "local", "next", first + "," + second);
-        var target = new CredentialTarget(PROJECT, UUID.randomUUID(), ProviderType.MINIO, "archive",
-                ENDPOINT, "us-east-1", "archive-path", true);
+        var options = Map.<String, Object>of("region", "us-east-1", "prefix", "archive-path", "pathStyle", true);
+        var target = target(ENDPOINT, options);
         var input = new StorageCredentialInput("fixture-access-key", "fixture-credential-secret");
-        byte[] firstEnvelope = old.encrypt(target, input);
+        byte[] firstEnvelope = old.encrypt(target, input.resolvedFields());
         assertThat(new String(firstEnvelope, StandardCharsets.UTF_8)).doesNotContain(input.accessKeyId(), input.secretAccessKey());
-        assertThat(current.decrypt(target, firstEnvelope).credentials().accessKeyId()).isEqualTo(input.accessKeyId());
-        assertThat(current.encrypt(target, input)).isNotEqualTo(current.encrypt(target, input));
+        assertThat(current.decrypt(target, firstEnvelope).fields()).containsEntry("accessKeyId", input.accessKeyId());
+        assertThat(current.decrypt(target, firstEnvelope).kind()).isEqualTo("access-keys");
+        assertThat(current.encrypt(target, input.resolvedFields())).isNotEqualTo(current.encrypt(target, input.resolvedFields()));
         assertThat(JSON.writeValueAsString(input)).doesNotContain(input.accessKeyId(), input.secretAccessKey());
-        for (var wrongTarget : java.util.List.of(
-                new CredentialTarget(UUID.randomUUID(), target.connection(), target.provider(), target.bucket(),
-                        target.endpoint(), target.region(), target.prefix(), target.pathStyle()),
-                new CredentialTarget(target.project(), UUID.randomUUID(), target.provider(), target.bucket(),
-                        target.endpoint(), target.region(), target.prefix(), target.pathStyle()),
-                new CredentialTarget(target.project(), target.connection(), target.provider(), target.bucket(),
-                        "https://another.invalid", target.region(), target.prefix(), target.pathStyle()))) {
+        for (var wrongTarget : List.of(
+                new CredentialTarget(UUID.randomUUID(), target.connection(), target.connectorId(), target.preset(),
+                        target.location(), target.endpoint(), target.optionsDigest(), target.credentialKind(),
+                        target.legacyProvider(), target.region(), target.prefix(), target.pathStyle()),
+                new CredentialTarget(target.project(), UUID.randomUUID(), target.connectorId(), target.preset(),
+                        target.location(), target.endpoint(), target.optionsDigest(), target.credentialKind(),
+                        target.legacyProvider(), target.region(), target.prefix(), target.pathStyle()),
+                new CredentialTarget(target.project(), target.connection(), "gcs", target.preset(),
+                        target.location(), target.endpoint(), target.optionsDigest(), target.credentialKind(),
+                        target.legacyProvider(), target.region(), target.prefix(), target.pathStyle()),
+                new CredentialTarget(target.project(), target.connection(), target.connectorId(), target.preset(),
+                        target.location(), target.endpoint(), target.optionsDigest(), "service-account",
+                        target.legacyProvider(), target.region(), target.prefix(), target.pathStyle()),
+                target("https://another.invalid", options),
+                target(ENDPOINT, Map.of("region", "us-east-1", "prefix", "other-path", "pathStyle", true)))) {
             assertThatThrownBy(() -> current.decrypt(wrongTarget, firstEnvelope))
                     .isInstanceOf(StorageCredentialException.class).hasNoCause();
         }
@@ -68,7 +97,37 @@ class StorageAuthTest {
         assertThatThrownBy(() -> current.decrypt(target, modified)).isInstanceOf(StorageCredentialException.class);
         var retired = new StorageCredentialEncryption(JSON, kms, "local", "next", second);
         assertThatThrownBy(() -> retired.decrypt(target, firstEnvelope)).hasMessageContaining("unavailable");
-        assertThat(retired.decrypt(target, current.encrypt(target, input)).credentials().accessKeyId()).isEqualTo(input.accessKeyId());
+        assertThat(retired.decrypt(target, current.encrypt(target, input.resolvedFields())).fields())
+                .containsEntry("accessKeyId", input.accessKeyId());
+    }
+
+    @Test
+    void versionOneEnvelopesStillDecryptAfterTheConnectorMigration() {
+        var encryption = new StorageCredentialEncryption(JSON, new AwsKmsWrappingKeys("", ""), "local", "test",
+                "test:" + fixtureKey((byte) 7));
+        var connection = new StorageConnection();
+        connection.setProjectId(PROJECT);
+        connection.setId(UUID.randomUUID());
+        connection.setProviderType(ProviderType.MINIO);
+        connection.setBasePathOrBucket("archive");
+        connection.setEndpointUrl(ENDPOINT);
+        connection.setRegion("eu-west-2");
+        connection.setObjectPrefix("data");
+        connection.setPathStyleAccessEnabled(true);
+        connection.setAuthMode(StorageAuthMode.ENCRYPTED_CREDENTIALS);
+        // An envelope written before connectors, bound to the provider type and S3 fields.
+        uk.appsthatmatter.koonj.server.connectorruntime.ConnectorMigrationAccess.migrate(connection);
+        byte[] legacy = encryption.encrypt(CredentialTarget.from(connection),
+                Map.of("accessKeyId", "legacy-access", "secretAccessKey", "legacy-secret"), 1);
+
+        var snapshot = encryption.decrypt(CredentialTarget.from(connection), legacy);
+        assertThat(snapshot.kind()).isEqualTo("access-keys");
+        assertThat(snapshot.fields()).containsEntry("accessKeyId", "legacy-access");
+        assertThat(connection.getConnectorId()).isEqualTo("s3");
+        assertThat(connection.getCredentialKind()).isEqualTo("access-keys");
+        connection.getOptions().put("prefix", "moved");
+        assertThatThrownBy(() -> encryption.decrypt(CredentialTarget.from(connection), legacy))
+                .isInstanceOf(StorageCredentialException.class);
     }
 
     private static String fixtureKey(byte value) {
@@ -99,16 +158,17 @@ class StorageAuthTest {
                 () -> backend.read(reference.path(PROJECT)).forTarget("archive", ENDPOINT, "safe/path"),
                 PROJECT, UUID.randomUUID(), Duration.ofSeconds(30), time);
 
-        assertThat(provider.resolveCredentials()).isInstanceOf(AwsSessionCredentials.class);
-        assertThat(provider.resolveCredentials().accessKeyId()).isEqualTo("fixture-1");
+        assertThat(provider.current()).containsEntry("sessionToken", "fixture-token");
+        assertThat(provider.current().get("accessKeyId")).isEqualTo("fixture-1");
         time.advance(7);
-        assertThat(provider.resolveCredentials().accessKeyId()).isEqualTo("fixture-2");
+        assertThat(provider.current().get("accessKeyId")).isEqualTo("fixture-2");
         time.advance(7);
-        assertThatThrownBy(provider::resolveCredentials).hasMessage("Store unavailable");
-        assertThatThrownBy(provider::resolveCredentials).hasMessage("Store unavailable");
+        // Connectors see an unchecked, sanitized failure they can report without the store's details.
+        assertThatThrownBy(provider::current).isInstanceOf(CredentialUnavailableException.class).hasMessage("Store unavailable");
+        assertThatThrownBy(provider::current).hasMessage("Store unavailable");
         assertThat(reads.get()).isEqualTo(3);
         time.advance(2);
-        assertThat(provider.resolveCredentials().accessKeyId()).isEqualTo("fixture-4");
+        assertThat(provider.current().get("accessKeyId")).isEqualTo("fixture-4");
         assertThatThrownBy(() -> backend.read("koonj/" + PROJECT + "/archive")
                 .forTarget("archive", "https://wrong.example.test", "safe/path")).hasMessageContaining("not bound");
         assertThatThrownBy(() -> SecretReference.parse("../different-project/archive"))
@@ -116,18 +176,18 @@ class StorageAuthTest {
     }
 
     @Test
-    void multipartS3RequestsPickUpRotationAndServiceErrorsAreSanitized() throws Exception {
-        var refreshedParts = new AtomicInteger();
-        var denyRequests = new AtomicBoolean(false);
-        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        String endpoint = "http://127.0.0.1:" + server.getAddress().getPort();
+    void storedCredentialsReachConnectorsAsSecretsAndPickUpRotation() throws Exception {
         var connection = new StorageConnection();
         connection.setId(UUID.randomUUID());
+        connection.setProjectId(PROJECT);
+        connection.setConnectorId("s3");
+        connection.setPreset("custom");
         connection.setProviderType(ProviderType.CUSTOM_S3);
+        connection.setOptions(new java.util.LinkedHashMap<>(Map.of("prefix", "project-root")));
         connection.setAuthMode(StorageAuthMode.ENCRYPTED_CREDENTIALS);
+        connection.setCredentialKind("access-keys");
         connection.setBasePathOrBucket("archive");
-        connection.setEndpointUrl(endpoint);
-        connection.setObjectPrefix("project-root");
+        connection.setEndpointUrl("https://objects.example.test");
 
         var jdbc = new JdbcTemplate(new DriverManagerDataSource(
                 "jdbc:h2:mem:" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1", "sa", ""));
@@ -138,103 +198,89 @@ class StorageAuthTest {
         var encryption = new StorageCredentialEncryption(JSON, new AwsKmsWrappingKeys("", ""),
                 "local", "test", "test:" + fixtureKey((byte) 11));
         var target = CredentialTarget.from(connection);
-        byte[] first = encryption.encrypt(target, new StorageCredentialInput("fixture-1", "fake-test-key"));
-        jdbc.update("insert into storage_connections values (?, ?, 'ENCRYPTED_CREDENTIALS', ?)",
-                connection.getId(), connection.getProjectId(), first);
-        byte[] replacement = encryption.encrypt(target, new StorageCredentialInput("fixture-2", "replacement-test-key"));
-        server.createContext("/archive", exchange -> {
-            String query = exchange.getRequestURI().getRawQuery();
-            String verb = exchange.getRequestMethod();
-            exchange.getResponseHeaders().set("Content-Type", "application/xml");
-            if (denyRequests.get()) {
-                respond(exchange, 403, "<Error><Code>AccessDenied</Code><Message>sensitive-fixture</Message></Error>");
-                return;
-            }
-            if ("GET".equals(verb)) {
-                if (query == null || !query.contains("prefix=project-root")) {
-                    respond(exchange, 400, "<Error><Code>InvalidRequest</Code></Error>");
-                    return;
-                }
-                respond(exchange, 200, """
-                        <ListBucketResult><IsTruncated>false</IsTruncated><Contents>
-                        <Key>project-root/existing.txt</Key><Size>5</Size>
-                        <LastModified>2026-01-01T00:00:00Z</LastModified><StorageClass>STANDARD</StorageClass>
-                        </Contents></ListBucketResult>
-                        """);
-                return;
-            }
-            if (!"/archive/project-root/large-file".equals(exchange.getRequestURI().getPath())) {
-                respond(exchange, 400, "<Error><Code>InvalidRequest</Code></Error>");
-                return;
-            }
-            if ("POST".equals(verb) && query != null && query.contains("uploads")) {
-                jdbc.update("update storage_connections set credential_envelope = ? where id = ?",
-                        replacement, connection.getId());
-                try {
-                    Thread.sleep(1150);
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    throw new IOException(interrupted);
-                }
-                respond(exchange, 200, """
-                        <InitiateMultipartUploadResult><Bucket>archive</Bucket><Key>project-root/large-file</Key>
-                        <UploadId>test-upload</UploadId></InitiateMultipartUploadResult>
-                        """);
-            } else if ("PUT".equals(verb) && query != null && query.contains("partNumber")) {
-                String authorization = exchange.getRequestHeaders().getFirst("Authorization");
-                if (authorization != null && authorization.contains("Credential=fixture-2/")) refreshedParts.incrementAndGet();
-                exchange.getRequestBody().transferTo(java.io.OutputStream.nullOutputStream());
-                exchange.getResponseHeaders().set("ETag", "\"part-etag\"");
-                respond(exchange, 200, "");
-            } else if ("POST".equals(verb) && query != null && query.contains("uploadId")) {
-                exchange.getRequestBody().transferTo(java.io.OutputStream.nullOutputStream());
-                respond(exchange, 200, """
-                        <CompleteMultipartUploadResult><Bucket>archive</Bucket><Key>project-root/large-file</Key>
-                        <ETag>"completed"</ETag></CompleteMultipartUploadResult>
-                        """);
-            } else {
-                respond(exchange, 400, "<Error><Code>InvalidRequest</Code></Error>");
-            }
-        });
-        server.start();
-        var factory = new S3CredentialFactory(path -> { throw new AssertionError("Unexpected external credential read"); },
-                new DatabaseStorageCredentials(jdbc, encryption), JSON,
-                new StorageAuthentication("", false, true), Duration.ofSeconds(1));
-        try (var connector = new S3CompatibleStorageConnector(factory)) {
-            assertThat(connector.listFiles(connection, "")).extracting("relativePath").containsExactly("existing.txt");
-            byte[] body = new byte[32 * 1024 * 1024];
-            connector.writeStream(connection, "large-file", new ByteArrayInputStream(body), body.length, "STANDARD");
-            assertThat(refreshedParts.get()).isPositive();
+        jdbc.update("insert into storage_connections values (?, ?, 'ENCRYPTED_CREDENTIALS', ?)", connection.getId(),
+                connection.getProjectId(), encryption.encrypt(target, Map.of("accessKeyId", "fixture-1", "secretAccessKey", "a")));
+        var factory = new StorageCredentialFactory(path -> { throw new AssertionError("Unexpected external credential read"); },
+                new DatabaseStorageCredentials(jdbc, encryption), JSON, authentication(false, true, false, false),
+                Duration.ofSeconds(1));
 
-            denyRequests.set(true);
-            assertThatThrownBy(() -> connector.checkConnectivity(connection)).isInstanceOf(S3Exception.class)
-                    .hasMessageContaining("403").hasMessageNotContaining("sensitive-fixture").hasNoCause();
-        } finally {
-            server.stop(0);
+        try (var credentials = factory.create(connection)) {
+            var secrets = (CredentialMaterial.Secrets) credentials.material();
+            assertThat(secrets.kind()).isEqualTo("access-keys");
+            assertThat(secrets.source().current()).containsEntry("accessKeyId", "fixture-1");
+            jdbc.update("update storage_connections set credential_envelope = ? where id = ?",
+                    encryption.encrypt(target, Map.of("accessKeyId", "fixture-2", "secretAccessKey", "b")), connection.getId());
+            Thread.sleep(1100);
+            assertThat(secrets.source().current()).containsEntry("accessKeyId", "fixture-2");
+            assertThat(secrets.toString()).doesNotContain("fixture-2");
         }
     }
 
     @Test
+    void connectorIdentitiesAreRefusedUnlessTheHostAllowsThem() {
+        var gcs = descriptor("gcs", List.of("gcp-adc", "anonymous"));
+        var denied = authentication(false, false, false, false);
+        var connection = draft("gcs");
+        assertThatThrownBy(() -> denied.configure(connection, settings("gcs", StorageAuthMode.CONNECTOR_IDENTITY,
+                "gcp-adc"), gcs)).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("gcp-adc");
+        denied.configure(connection, settings("gcs", StorageAuthMode.CONNECTOR_IDENTITY, "anonymous"), gcs);
+        assertThat(connection.getIdentityMode()).isEqualTo("anonymous");
+
+        var allowed = authentication(false, false, false, true);
+        allowed.configure(connection, settings("gcs", StorageAuthMode.CONNECTOR_IDENTITY, "gcp-adc"), gcs);
+        assertThat(connection.getAuthMode()).isEqualTo(StorageAuthMode.CONNECTOR_IDENTITY);
+        assertThat(connection.getIdentityMode()).isEqualTo("gcp-adc");
+        assertThatThrownBy(() -> allowed.configure(connection, settings("gcs", StorageAuthMode.CONNECTOR_IDENTITY,
+                "azure-default-credential"), gcs)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(allowed.allowsIdentity("azure-default-credential")).isFalse();
+        assertThat(authentication(false, false, true, false).allowsIdentity("azure-default-credential")).isTrue();
+
+        // AWS-only modes stay with the S3 connector.
+        assertThatThrownBy(() -> allowed.configure(connection, settings("gcs", StorageAuthMode.SECRET_REF, null), gcs))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> allowed.configure(connection, settings("gcs", StorageAuthMode.AWS_ASSUME_ROLE, null), gcs))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    private static StorageAuthentication authentication(boolean defaultChain, boolean insecure, boolean azure, boolean gcp) {
+        return new StorageAuthentication("", defaultChain, insecure, new ConnectorRuntimeSettings("", "", false,
+                true, System.getProperty("java.io.tmpdir"), "", azure, gcp));
+    }
+
+    private static StorageConnection draft(String connectorId) {
+        var connection = new StorageConnection();
+        connection.setProjectId(PROJECT);
+        connection.setConnectorId(connectorId);
+        connection.setBasePathOrBucket("archive");
+        return connection;
+    }
+
+    private static StorageAuthentication.Settings settings(String connectorId, StorageAuthMode mode, String identity) {
+        return new StorageAuthentication.Settings(connectorId, "default", null, null, mode, identity, null, null, false);
+    }
+
+    private static ConnectorDescriptor descriptor(String id, List<String> identities) {
+        return new ConnectorDescriptor(id, "1.0.0", ConnectorApi.VERSION, id, "cloud",
+                List.of(Preset.of("default", "Default", "cloud")),
+                new ConnectorCapabilities(StorageKind.OBJECT, false, true, StubStrategy.NONE, true, false, false),
+                ConfigSchema.EMPTY, List.of(new CredentialKind("service-account", "Service account",
+                        ConfigSchema.of(ConfigField.string("json", "Key").asRequired().asSecret()))), identities);
+    }
+
+    @Test
     void awsRoleIdentityAndSessionPolicyAreScoped() throws IOException {
-        var authentication = new StorageAuthentication("test-namespace", false, false);
+        var authentication = new StorageAuthentication("test-namespace", false, false, new ConnectorRuntimeSettings(
+                "", "", false, true, System.getProperty("java.io.tmpdir"), "", false, false));
         String role = "arn:aws:iam::123456789012:role/archive";
         String externalId = authentication.externalId(PROJECT, role);
         assertThat(authentication.externalId(PROJECT, role + "-secondary")).isEqualTo(externalId);
         assertThat(authentication.externalId(UUID.randomUUID(), role)).isNotEqualTo(externalId);
         assertThat(authentication.externalId(PROJECT, role.replace("123456789012", "123456789013"))).isNotEqualTo(externalId);
-        var factory = new S3CredentialFactory(null, null, JSON, authentication, Duration.ofSeconds(30));
+        var factory = new StorageCredentialFactory(null, null, JSON, authentication, Duration.ofSeconds(30));
         var policy = JSON.readTree(factory.sessionPolicy("aws", "archive", "data/project"));
         assertThat(policy.at("/Statement/0/Condition/StringLike/s3:prefix").asText()).isEqualTo("data/project/*");
         assertThat(policy.at("/Statement/1/Resource").asText()).isEqualTo("arn:aws:s3:::archive/data/project/*");
         assertThatThrownBy(() -> factory.sessionPolicy("aws", "archive", "data/*")).hasMessageContaining("unsupported");
-    }
-
-    private static void respond(HttpExchange exchange, int status, String body) throws IOException {
-        try (exchange) {
-            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-            exchange.sendResponseHeaders(status, bytes.length);
-            exchange.getResponseBody().write(bytes);
-        }
     }
 
     private static final class MutableClock extends Clock {

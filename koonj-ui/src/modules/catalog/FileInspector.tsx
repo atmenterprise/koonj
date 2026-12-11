@@ -1,6 +1,6 @@
 import { lazy, Suspense, useId, useState, type ReactNode } from 'react'
 import { useMutation } from '@tanstack/react-query'
-import { isObjectStorage, stateLabels } from '../../api/mappers'
+import { connectorLabel, isObjectStorage, stateLabels } from '../../api/mappers'
 import { useCatalogFileAttributes } from '../../api/hooks/queries'
 import type { TemperaturePolicy } from '../../api/services/managementService'
 import type { FileMetadataDTO, CatalogLocationDTO, CatalogMetadataTarget } from '../../api/types'
@@ -51,7 +51,7 @@ export function FileInspector({ variant = 'dialog', file, target, location, conn
   })
   const source = connections.find(connection => connection.id === file?.connectionId) ?? location
   const archive = connections.find(connection => connection.id === file?.targetConnectionId)
-  const bucket = archive ?? (isObjectStorage(source.providerType) ? source : undefined)
+  const bucket = archive ?? (isObjectStorage(source) ? source : undefined)
   const temperature = temperatureOf(file?.lastModifiedAt, temperaturePolicy)
   const physical = attributes.data
   const fields: (readonly [string, ReactNode])[] = file ? [
@@ -102,7 +102,7 @@ export function FileInspector({ variant = 'dialog', file, target, location, conn
         {favoriteControl}
       </div>
       <div className="row-actions">
-        <Badge>{source.providerType}</Badge>{file?.entryType === 'SYMLINK' && <Badge tone="blue">SYMLINK</Badge>}{file && <Badge dot>{stateLabels[file.storageState]}</Badge>}
+        <Badge>{connectorLabel(source)}</Badge>{file?.entryType === 'SYMLINK' && <Badge tone="blue">SYMLINK</Badge>}{file && <Badge dot>{stateLabels[file.storageState]}</Badge>}
       </div>
       <div className="filters inspector-tabs" role="tablist" aria-label="Inspector views">
         {tabs.map(({ id, label }, index) => <button type="button" key={id} id={inspectorId + '-tab-' + id}

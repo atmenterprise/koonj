@@ -3,8 +3,8 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExt
 import { columnVisibilityFeature, createColumnHelper, flexRender, tableFeatures, useTable, type ColumnVisibilityState } from '@tanstack/react-table'
 import { useScanMutation } from '../../api/hooks/mutations'
 import { useActiveArchives, useCatalogSnapshot, useCatalogLocations, useTemperaturePolicy, useTransferJobs } from '../../api/hooks/queries'
-import { folderTree, isActiveJob, isObjectStorage, stateLabels, type FolderNode } from '../../api/mappers'
-import type { CatalogMetadataTarget, FileMetadataDTO, ProviderType } from '../../api/types'
+import { connectorLabel, folderTree, isActiveJob, isObjectStorage, stateLabels, type FolderNode } from '../../api/mappers'
+import type { CatalogMetadataTarget, ConnectorRef, FileMetadataDTO } from '../../api/types'
 import { usePermissions } from '../../auth/WorkspacePermissions'
 import { ApiPageState } from '../../shared/ui/ApiPageState'
 import { Badge, Button, Icon, bytes, count, date, storageName, temperatureTone, time } from '../../shared/ui/primitives'
@@ -93,8 +93,8 @@ function visibleFolder(nodes: FolderNode[], requested: string, parent = ''): str
   return child ? visibleFolder(child.children, requested, child.prefix) : parent
 }
 
-function storageLocationIcon(provider: ProviderType) {
-  return isObjectStorage(provider) ? 'cloud' : 'drive'
+function storageLocationIcon(location: ConnectorRef) {
+  return isObjectStorage(location) ? 'cloud' : 'drive'
 }
 
 function folderSummary(totals: { files: number; folders: number } | undefined) {
@@ -568,7 +568,7 @@ export default function StorageBrowserPage({ initialConnection, initialEntry, in
       : <div className={cn('catalog-explorer', details && 'has-details')} style={{ '--tree-width': `${width}px` } as CSSProperties}>
         <aside className="catalog-locations" aria-label="Storage locations">
           {[false, true].map(cloud => {
-            const locations = endpoints.filter(item => isObjectStorage(item.providerType) === cloud)
+            const locations = endpoints.filter(item => isObjectStorage(item) === cloud)
             return locations.length > 0 && <section key={String(cloud)}>
               <h2 className="catalog-locations-label">{cloud ? 'Object storage' : 'On-premise storage'}</h2>
               <ul className="grid gap-px">{locations.map(item => {
@@ -577,9 +577,9 @@ export default function StorageBrowserPage({ initialConnection, initialEntry, in
                   <div className={cn('tree-row', current && !folder && 'is-current')}>
                     <button type="button" className="tree-label pl-2" aria-current={current && !folder ? 'location' : undefined}
                       onClick={() => { setEndpointId(item.id); openFolder('') }}>
-                      <Icon name={storageLocationIcon(item.providerType)} size={15} className="shrink-0 text-muted-foreground" />
+                      <Icon name={storageLocationIcon(item)} size={15} className="shrink-0 text-muted-foreground" />
                       <span className={cn('truncate', current && 'font-medium')}>{item.name}</span>
-                      <small className="ml-auto shrink-0 rounded px-1 text-[10px] font-medium text-muted-foreground ring-1 ring-border">{item.providerType}</small>
+                      <small className="ml-auto shrink-0 rounded px-1 text-[10px] font-medium text-muted-foreground ring-1 ring-border">{connectorLabel(item)}</small>
                     </button>
                   </div>
                   {current && folders.length > 0 && <div role="tree" aria-label={`${item.name} folders`} className="mt-px">
@@ -610,7 +610,7 @@ export default function StorageBrowserPage({ initialConnection, initialEntry, in
               <nav className="catalog-breadcrumbs" aria-label="Catalog path">
                 <ol>
                   <li><button type="button" aria-current={!folder ? 'location' : undefined} onClick={() => openFolder('')}>
-                    <Icon name={storageLocationIcon(selectedEndpoint.providerType)} size={14} />{selectedEndpoint.name}
+                    <Icon name={storageLocationIcon(selectedEndpoint)} size={14} />{selectedEndpoint.name}
                   </button></li>
                   {segments.length > 3 && <li aria-hidden="true"><Icon name="chevron" size={12} /><span className="px-1">…</span></li>}
                   {segments.map((segment, index) => {

@@ -1,5 +1,9 @@
 package uk.appsthatmatter.koonj.server.service;
 
+import uk.appsthatmatter.storage.connector.api.util.Checksums;
+import uk.appsthatmatter.storage.connector.api.storage.StorageTier;
+import uk.appsthatmatter.storage.connector.api.storage.ProviderChecksum;
+import uk.appsthatmatter.koonj.server.connectorruntime.StorageConnectors;
 import uk.appsthatmatter.koonj.server.security.ProjectScope;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
@@ -31,8 +35,12 @@ import java.util.function.Consumer;
 @Service
 public class FileTransferService {
     private static final PageRequest RECALL_LINK_BATCH = PageRequest.of(0, 1000);
+    /** Classes and tiers that must be restored before they can be read, on connectors with cold tiers. */
+    private static final Set<String> RESTORE_REQUIRED = Set.of("ARCHIVE", "GLACIER", "DEEP_ARCHIVE");
+    private static final List<String> PROVIDER_ALGORITHMS =
+            List.of(ProviderChecksum.SHA256, ProviderChecksum.MD5, ProviderChecksum.CRC32C);
     private final ConnectionService connections;
-    private final StorageConnectorFactory connectors;
+    private final StorageConnectors connectors;
     private final FileMetadataRepository files;
     private final FileMovementRepository movements;
     private final CatalogScanService catalog;
@@ -42,7 +50,7 @@ public class FileTransferService {
     private final long inFlightBytes;
     private final TransferReservations reservations;
 
-    public FileTransferService(ConnectionService connections, StorageConnectorFactory connectors,
+    public FileTransferService(ConnectionService connections, StorageConnectors connectors,
                                FileMetadataRepository files, FileMovementRepository movements, CatalogScanService catalog, JobService jobs,
                                TransactionTemplate transaction, TransferReservations reservations,
                                @Value("${koonj.transfer.max-parallel-files:24}") int maxParallelFiles,
@@ -62,13 +70,15 @@ public class FileTransferService {
     public JobResponse submit(Operation operation, TransferRequest request) {
         Endpoints endpoints = endpoints(operation, request.sourceConnectionId(), request.targetConnectionId());
         boolean archive = operation == Operation.ARCHIVE;
-        String storageClass = request.storageClass() == null ? "STANDARD"
+        String storageClass = request.storageClass() == null || request.storageClass().isBlank() ? null
                 : request.storageClass().strip().toUpperCase(Locale.ROOT);
-        if (!storageClass.matches("[A-Z][A-Z0-9_]{0,63}")) {
-            throw new IllegalArgumentException("Invalid S3 storage class");
+        if (storageClass != null && !storageClass.matches("[A-Z][A-Z0-9_]{0,63}")) {
+            throw new IllegalArgumentException("Invalid storage class");
         }
-        if (archive && Set.of("GLACIER", "DEEP_ARCHIVE").contains(storageClass)) {
-            throw new IllegalArgumentException("Archive requires an S3 storage class available for immediate SHA-256 verification");
+        // Archive reads every object back to verify its SHA-256, so it cannot write to a tier that needs a restore.
+        if (archive && storageClass != null && endpoints.writer().capabilities().coldTiers()
+                && RESTORE_REQUIRED.contains(storageClass)) {
+            throw new IllegalArgumentException("Archive requires a storage class available for immediate SHA-256 verification");
         }
         Map<String, String> restorePaths = new HashMap<>();
         Set<String> paths = new LinkedHashSet<>();
@@ -180,7 +190,7 @@ public class FileTransferService {
 
     private static boolean matchesArchiveLink(FileMetadata file, StorageConnection bucket, String key, String target) {
         return s3Uri(bucket, key).equals(target)
-                || (file.getId() != null && (LocalStorageConnector.ARCHIVE_REFERENCE + file.getId()).equals(target)
+                || (file.getId() != null && (StoragePaths.ARCHIVE_REFERENCE + file.getId()).equals(target)
                     && file.getTargetConnection() != null && file.getTargetConnection().getId().equals(bucket.getId())
                     && key.equals(file.getS3Key()));
     }
@@ -210,7 +220,7 @@ public class FileTransferService {
         if (reference == null || (boundTarget != null && !bucket.getId().equals(boundTarget))) return null;
         String prefix = s3Uri(bucket, "");
         String key = reference.startsWith(prefix) ? reference.substring(prefix.length())
-                : boundTarget != null && (LocalStorageConnector.ARCHIVE_REFERENCE + id).equals(reference) ? objectKey : null;
+                : boundTarget != null && (StoragePaths.ARCHIVE_REFERENCE + id).equals(reference) ? objectKey : null;
         if (key == null) return null;
         StoragePaths.requireSafe(key);
         if (key.isEmpty() || StoragePaths.isArchiveStagingKey(key)) {
@@ -229,14 +239,22 @@ public class FileTransferService {
     private Endpoints endpoints(Operation operation, UUID sourceId, UUID targetId) {
         StorageConnection source = connections.active(sourceId);
         StorageConnection target = connections.active(targetId);
-        StorageConnector reader = connectors.resolve(source.getProviderType());
-        StorageConnector writer = connectors.resolve(target.getProviderType());
+        StorageConnector reader;
+        StorageConnector writer;
+        try {
+            reader = connectors.resolve(source);
+            writer = connectors.resolve(target);
+        } catch (IOException unavailable) {
+            throw new IllegalArgumentException(unavailable.getMessage());
+        }
         boolean archive = operation == Operation.ARCHIVE;
         if (archive && (source.getRole() == StorageRole.TARGET || target.getRole() == StorageRole.SOURCE)) {
             throw new IllegalArgumentException("Source and target connection roles must permit archiving");
         }
-        if (reader.objectStorage() == archive || writer.objectStorage() != archive) {
-            throw new IllegalArgumentException("Archive requires mounted source and S3 target; recall requires S3 source and mounted target");
+        boolean supported = archive ? reader.archiveSource() && writer.archiveTarget()
+                : reader.archiveTarget() && writer.archiveSource();
+        if (!supported) {
+            throw new IllegalArgumentException("Archive requires a mounted source and an archive target; recall requires an archive target and a mounted destination");
         }
         return new Endpoints(source, reader, target, writer);
     }
@@ -258,7 +276,12 @@ public class FileTransferService {
                     || !path.equals(plan.restorePaths().get(key)) || !footprint.covers(key, path)) {
                 throw new IllegalStateException("Archive reference changed while recall was queued");
             }
-            var ready = endpoints.reader().requestColdRestore(endpoints.source(), key);
+            Optional<Instant> ready;
+            try {
+                ready = endpoints.reader().requestColdRestore(endpoints.source(), key);
+            } catch (IOException failure) {
+                throw new java.io.UncheckedIOException(failure);
+            }
             if (ready.isPresent()) {
                 jobs.coldRestore(job, ready.get());
                 return;
@@ -524,7 +547,7 @@ public class FileTransferService {
                 ScannedFileInfo prior = previous.get();
                 MessageDigest digest = sha256();
                 try (var stream = new DigestInputStream(s3.openReadStream(bucket, path), digest)) {
-                    s3.writeStream(bucket, backup, stream, prior.sizeBytes(), "STANDARD");
+                    s3.writeStream(bucket, backup, stream, prior.sizeBytes(), null);
                 }
                 backupChecksum = encode(digest.digest());
                 FileMetadata known = catalog.entry(bucket, path);
@@ -536,11 +559,12 @@ public class FileTransferService {
                 }
             }
 
-            MessageDigest digest = sha256();
-            try (var stream = new DigestInputStream(source.openReadStream(mounted, path), digest)) {
-                s3.writeStream(bucket, staging, stream, found.sizeBytes(), "STANDARD");
+            var tracked = Checksums.track(source.openReadStream(mounted, path), PROVIDER_ALGORITHMS);
+            try (var stream = tracked) {
+                s3.writeStream(bucket, staging, stream, found.sizeBytes(), null);
             }
-            String checksum = encode(digest.digest());
+            String checksum = tracked.checksums().stream()
+                    .filter(item -> item.algorithm().equals(ProviderChecksum.SHA256)).findFirst().orElseThrow().value();
             movement.setSourceChecksum(checksum);
             if (!checksum.equals(checksum(s3, bucket, staging))) throw new IOException("Archive checksum mismatch");
 
@@ -550,11 +574,16 @@ public class FileTransferService {
             }
             movement.setTargetChecksum(checksum(s3, bucket, path));
             if (!checksum.equals(movement.getTargetChecksum())) throw new IOException("Published archive checksum mismatch");
+            // Koonj's SHA-256 is the source of truth; where the provider keeps its own checksums, they must agree.
+            var mismatched = Checksums.mismatches(tracked.checksums(), s3.providerChecksums(bucket, path));
+            if (!mismatched.isEmpty()) {
+                throw new IOException("Storage provider " + String.join(", ", mismatched) + " checksum mismatch");
+            }
             ScannedFileInfo object = exact(s3, bucket, path)
                     .orElseThrow(() -> new IOException("Uploaded archive object could not be found"));
             if (mode == ArchiveMode.PURGE) {
                 if (!checksum.equals(checksum(source, mounted, path))) throw new IOException("Source changed during archive");
-                source.replaceWithSymlink(mounted, path, LocalStorageConnector.ARCHIVE_REFERENCE + local.getId(), () -> {
+                source.replaceWithSymlink(mounted, path, StoragePaths.ARCHIVE_REFERENCE + local.getId(), () -> {
                     ScannedFileInfo link = exact(source, mounted, path).filter(item -> item.entryType() == EntryType.SYMLINK)
                             .orElseThrow(() -> new IOException("Archive symbolic link was not created"));
                     movement.setSymlinkReference(link.symlinkTarget());
@@ -631,9 +660,10 @@ public class FileTransferService {
         StorageConnector s3 = endpoints.reader();
         StorageConnector source = endpoints.writer();
         String key = found.relativePath();
-        if (("GLACIER".equals(found.storageClass()) || "DEEP_ARCHIVE".equals(found.storageClass()))
+        if (s3.capabilities().coldTiers() && (found.tier() == StorageTier.ARCHIVE
+                || found.storageClass() != null && RESTORE_REQUIRED.contains(found.storageClass().toUpperCase(Locale.ROOT)))
                 && s3.requestColdRestore(bucket, key).isPresent()) {
-            throw new IOException("S3 restore in progress. Retry recall after the object is available");
+            throw new IOException("Restore from the archive tier in progress. Retry recall after the object is available");
         }
         FileMetadata local = catalog.entry(mounted, path);
         var existing = exact(source, mounted, path);

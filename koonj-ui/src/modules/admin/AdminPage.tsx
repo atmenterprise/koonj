@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { usePermissions } from '../../auth/WorkspacePermissions'
+import { ConnectorSettings } from './ConnectorSettings'
 import { RolePermissionSettings } from './RolePermissionSettings'
 import { adminService, type ObservabilitySettings, type TelemetrySignal } from '../../api/services/adminService'
 import type { ServerTelemetryDTO } from '../../api/types'
@@ -12,10 +13,11 @@ import {
 } from '../../shared/ui/layout'
 import { Badge, Icon, bytes, count, duration, percent, relativeTime, time, type IconName } from '../../shared/ui/primitives'
 
-type Section = 'overview' | 'telemetry' | 'permissions'
+type Section = 'overview' | 'telemetry' | 'connectors' | 'permissions'
 const sectionInfo: Record<Section, { title: string; description: string }> = {
   overview: { title: 'System status', description: 'Health of Koonj Server and the services it depends on. Refreshes every 10 seconds.' },
   telemetry: { title: 'Observability', description: 'Koonj exports logs, metrics and traces over OTLP. OpenObserve provides search and dashboards.' },
+  connectors: { title: 'Connectors', description: 'Install, upgrade and remove the storage connectors that projects can enable.' },
   permissions: { title: 'Access control', description: 'Choose what each Koonj role can do. Changes apply across every project.' },
 }
 
@@ -208,20 +210,23 @@ export default function AdminPage({ section, navigate }: { section: string | nul
   const { can } = usePermissions()
   const observe = can('OBSERVABILITY_VIEW')
   const manage = can('PERMISSIONS_MANAGE')
+  const install = can('CONNECTOR_INSTALL')
   const items: SectionNavItem<Section>[] = [
     ...(observe ? [{ id: 'overview' as const, label: 'Overview', icon: 'home' as const, href: '/admin' },
       { id: 'telemetry' as const, label: 'Observability', icon: 'activity' as const, href: '/admin?section=telemetry' }] : []),
+    ...(install ? [{ id: 'connectors' as const, label: 'Connectors', icon: 'layers' as const, href: '/admin?section=connectors' }] : []),
     ...(manage ? [{ id: 'permissions' as const, label: 'Access control', icon: 'shield' as const, href: '/admin?section=permissions' }] : []),
   ]
   const legacy = section === 'servers' ? 'overview' : section
   const active = items.find(item => item.id === legacy) ?? items[0]
   if (!active) return null
   return <>
-    <PageHeader title="Administration" description="Monitor Koonj, investigate telemetry and control what each role can do." />
+    <PageHeader title="Administration" description="Monitor Koonj, investigate telemetry, manage storage connectors and control what each role can do." />
     <SectionLayout label="Administration sections" items={items} active={active.id} navigate={navigate}>
       <SectionHeading title={sectionInfo[active.id].title} description={sectionInfo[active.id].description} />
       {active.id === 'overview' && <Overview navigate={navigate} canManagePermissions={manage} />}
       {active.id === 'telemetry' && <Observability />}
+      {active.id === 'connectors' && <ConnectorSettings />}
       {active.id === 'permissions' && <RolePermissionSettings />}
     </SectionLayout>
   </>

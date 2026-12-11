@@ -2,11 +2,6 @@ import type { StorageLocationStatusDTO, ConnectionHealthDTO } from '../../api/ty
 import type { UseQueryResult } from '@tanstack/react-query'
 import { Badge } from '../../shared/ui/primitives'
 
-export const providers = {
-  LOCAL: 'Local storage', SMB: 'SMB share', NAS: 'NAS', AWS_S3: 'Amazon S3',
-  MINIO: 'MinIO', RUSTFS: 'RustFS', SCALITY: 'Scality', CUSTOM_S3: 'S3-compatible storage',
-} satisfies Record<StorageLocationStatusDTO['providerType'], string>
-
 export const roles = { SOURCE: 'Source', TARGET: 'Target', BOTH: 'Source and target' }
 export type ConnectionProbe = UseQueryResult<ConnectionHealthDTO>
 const checkedTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })

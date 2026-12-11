@@ -37,6 +37,7 @@ import uk.appsthatmatter.koonj.server.dto.FileResponse;
 import uk.appsthatmatter.koonj.server.dto.JobResponse;
 import uk.appsthatmatter.koonj.server.dto.StorageUsage;
 import uk.appsthatmatter.koonj.server.dto.TransferRequest;
+import uk.appsthatmatter.koonj.server.connectorruntime.LegacyProviders;
 import uk.appsthatmatter.koonj.server.entity.*;
 import uk.appsthatmatter.koonj.server.repository.FileMetadataRepository;
 import uk.appsthatmatter.koonj.server.repository.StorageConnectionRepository;
@@ -97,7 +98,7 @@ class PhysicalCatalogIntegrationTest {
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
     @Autowired ProjectTestTokens serverTokens;
-    @Autowired BucketFixture bucketFixture;
+    @Autowired TestBucket bucketFixture;
     @Autowired AdminController administration;
     @Autowired IntegrationController integrations;
     @Autowired ManagementController management;
@@ -107,7 +108,7 @@ class PhysicalCatalogIntegrationTest {
 
     @BeforeEach
     void locations() {
-        s3 = bucketFixture.connector();
+        s3 = bucketFixture;
         s3.reset();
         source = connection(ProviderType.LOCAL, root.toString());
         bucket = connection(ProviderType.MINIO, "archive");
@@ -482,6 +483,63 @@ class PhysicalCatalogIntegrationTest {
     }
 
     @Test
+    void connectorsAreListedPerProjectAndOnlyInteractiveAdministratorsInstallThem() throws Exception {
+        String admin = token("connector-admin", "KOONJ_ADMIN");
+        String operator = token("connector-operator", "KOONJ_OPERATOR");
+        String project = firstProject(admin);
+
+        request(get("/api/v1/admin/connectors"), operator, project).andExpect(status().isForbidden());
+        request(get("/api/v1/admin/connectors"), admin, project).andExpect(status().isOk())
+                .andExpect(jsonPath("$.catalogConfigured").value(false))
+                .andExpect(jsonPath("$.installed[?(@.id == 'local')].builtIn").value(true));
+        request(put("/api/v1/admin/permissions/KOONJ_OPERATOR").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"permissions\":[\"CONNECTOR_INSTALL\"]}"), admin, project).andExpect(status().isBadRequest());
+
+        // Descriptors drive the connection form: the local connector offers its NAS and NFS presets.
+        request(get("/api/v1/connectors"), admin, project).andExpect(status().isOk())
+                .andExpect(jsonPath("$[?(@.id == 'local')].descriptor.presets[*].id",
+                        org.hamcrest.Matchers.hasItems("local", "nas", "nfs")));
+        request(put("/api/v1/connectors/local/enabled").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"enabled\":false}"), operator, project).andExpect(status().isForbidden());
+        request(put("/api/v1/connectors/local/enabled").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"enabled\":false}"), admin, project).andExpect(status().isBadRequest());
+        request(put("/api/v1/connectors/gcs/enabled").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"enabled\":true}"), admin, project).andExpect(status().isNotFound());
+
+        // Without trusted keys an unsigned bundle is refused, and nothing is installed.
+        byte[] unsigned;
+        try (var in = getClass().getResourceAsStream("/connectors/bootstrap/s3.connector.zip")) {
+            unsigned = in.readAllBytes();
+        }
+        request(multipart("/api/v1/admin/connectors").file(new org.springframework.mock.web.MockMultipartFile(
+                "bundle", "s3.connector.zip", "application/zip", unsigned)), admin, project)
+                .andExpect(status().isBadRequest());
+        request(post("/api/v1/admin/connectors").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"id\":\"gcs\"}"), admin, project).andExpect(status().isBadRequest());
+        request(delete("/api/v1/admin/connectors/gcs"), admin, project).andExpect(status().isNotFound());
+
+        // A connector that is not installed and enabled cannot back a connection.
+        request(post("/api/v1/connections").contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsBytes(Map.of("name", "Cloud", "connectorId", "gcs", "role", "TARGET",
+                        "basePathOrBucket", "bucket"))), admin, project)
+                .andExpect(status().isBadRequest());
+        request(post("/api/v1/connections").contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsBytes(Map.of("name", "Filer", "connectorId", "local", "preset", "nas",
+                        "role", "SOURCE", "basePathOrBucket", root.toString()))), admin, project)
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.connectorId").value("local"))
+                .andExpect(jsonPath("$.preset").value("nas"))
+                .andExpect(jsonPath("$.providerType").value("NAS"))
+                .andExpect(jsonPath("$.authMode").value("HOST_IDENTITY"));
+        // Legacy S3 fields map onto options.
+        request(post("/api/v1/connections").contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsBytes(Map.of("name", "Legacy objects", "providerType", "MINIO",
+                        "role", "TARGET", "basePathOrBucket", "archive", "endpointUrl", "https://objects.example.test",
+                        "region", "eu-west-2", "objectPrefix", "/team/", "authMode", "AWS_DEFAULT_CHAIN"))), admin, project)
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
     void rejectsSubmittedCredentialsAndOmitsLegacyFieldsFromResponses() throws Exception {
         String admin = token("storage-auth-admin", "KOONJ_ADMIN");
         String project = firstProject(admin);
@@ -575,7 +633,7 @@ class PhysicalCatalogIntegrationTest {
         var missing = connection(ProviderType.LOCAL, root.resolve("missing").toString());
         var offline = connectionService.connectivity(missing.getId());
         assertThat(offline.healthy()).isFalse();
-        assertThat(offline.message()).contains("path not found");
+        assertThat(offline.message()).isEqualTo("Storage root is not available");
         missing.setActive(false);
         connections.saveAndFlush(missing);
         assertThat(connectionService.connectivity(missing.getId()).message()).isEqualTo("Connection is inactive");
@@ -704,7 +762,7 @@ class PhysicalCatalogIntegrationTest {
             assertThat(s3.objects).doesNotContainKey("report");
             assertThat(entry(source, "report").entryType()).isEqualTo(EntryType.FILE);
         } finally {
-            gate.release.countDown();
+            gate.release().countDown();
         }
         completed(archive);
         assertThat(original).hasContent("original bytes");
@@ -749,7 +807,7 @@ class PhysicalCatalogIntegrationTest {
             assertThat(entry(source, "report").entryType()).isEqualTo(EntryType.SYMLINK);
             assertThat(entry(bucket, "report").entryType()).isEqualTo(EntryType.FILE);
         } finally {
-            gate.release.countDown();
+            gate.release().countDown();
         }
         completed(recall);
         assertThat(Files.isSymbolicLink(original)).isFalse();
@@ -784,7 +842,7 @@ class PhysicalCatalogIntegrationTest {
             assertThat(recall).isNotDone();
             assertThat(Files.isSymbolicLink(original)).isTrue();
         } finally {
-            gate.release.countDown();
+            gate.release().countDown();
         }
         assertThat(recall.get(10, TimeUnit.SECONDS).status()).isEqualTo("RECALLED");
         assertThat(original).hasContent("original bytes");
@@ -814,7 +872,7 @@ class PhysicalCatalogIntegrationTest {
             assertThat(started).hasSize(2);
             assertThat(jobs.control(job.id(), JobService.Action.PAUSE, true).getStatus()).isEqualTo(PAUSING);
         } finally {
-            gate.release.countDown();
+            gate.release().countDown();
         }
         await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertThat(jobs.get(job.id()).status()).isEqualTo(PAUSED));
         assertThat(jobs.get(job.id()).completedAt()).isNull();
@@ -845,7 +903,7 @@ class PhysicalCatalogIntegrationTest {
             assertThat(running.completedAt()).isNull();
             assertThat(running.totalFiles()).isEqualTo(71);
         } finally {
-            gate.release.countDown();
+            gate.release().countDown();
         }
         var finished = finished(job);
         assertThat(finished.status()).as(finished.details()).isEqualTo(COMPLETED);
@@ -865,7 +923,7 @@ class PhysicalCatalogIntegrationTest {
             gate.awaitRead();
             assertThat(jobs.control(job.id(), JobService.Action.STOP, true).getStatus()).isEqualTo(STOPPING);
         } finally {
-            gate.release.countDown();
+            gate.release().countDown();
         }
         assertThat(finished(job).status()).isEqualTo(STOPPED);
         assertThat(Files.isSymbolicLink(first)).isTrue();
@@ -895,7 +953,7 @@ class PhysicalCatalogIntegrationTest {
         try {
             gate.awaitRead();
         } finally {
-            gate.release.countDown();
+            gate.release().countDown();
         }
         completed(job);
         assertThat(jobs.get(job.id()).processedFiles()).isEqualTo(2);
@@ -1018,9 +1076,13 @@ class PhysicalCatalogIntegrationTest {
 
     private StorageConnection connection(ProviderType provider, String location) {
         var connection = new StorageConnection();
-        connection.setAuthMode(provider == ProviderType.MINIO ? StorageAuthMode.SECRET_REF : StorageAuthMode.HOST_IDENTITY);
+        connection.setAuthMode(StorageAuthMode.HOST_IDENTITY);
         connection.setName(UUID.randomUUID().toString());
+        var mapping = LegacyProviders.of(provider);
         connection.setProviderType(provider);
+        connection.setConnectorId(mapping.connectorId());
+        connection.setPreset(mapping.preset());
+        connection.setOptions(new java.util.LinkedHashMap<>());
         connection.setRole(StorageRole.BOTH);
         connection.setBasePathOrBucket(location);
         return connections.saveAndFlush(connection);
@@ -1136,107 +1198,8 @@ class PhysicalCatalogIntegrationTest {
         @Bean @Primary
         JwtDecoder projectTestDecoder(ProjectTestTokens tokens) { return tokens::decode; }
 
-        @Bean BucketFixture bucketFixture() { return new BucketFixture(new TestBucket()); }
-
-        @Bean @Primary
-        StorageConnectorFactory testConnectorFactory(BucketFixture fixture) {
-            return new StorageConnectorFactory(List.of(new LocalStorageConnector(), new SmbStorageConnector(), fixture.connector()));
-        }
+        /** Registered as the {@code s3} connector, in place of the real one. */
+        @Bean TestBucket testBucket() { return new TestBucket(); }
     }
 
-    private record BucketFixture(TestBucket connector) {}
-
-    static class TestBucket implements StorageConnector {
-        private record ObjectData(byte[] bytes, Instant modified) {}
-        private final Map<String, ObjectData> objects = new ConcurrentHashMap<>();
-        private volatile ReadGate gate;
-        private volatile String corruptReads;
-        private volatile String failDelete;
-        private volatile Instant coldReady;
-
-        void reset() {
-            objects.clear();
-            gate = null;
-            corruptReads = null;
-            failDelete = null;
-            coldReady = null;
-        }
-
-        ReadGate blockRead(String pathPrefix) {
-            return blockRead(pathPrefix, 1);
-        }
-
-        ReadGate blockRead(String pathPrefix, int readers) {
-            return blockRead(pathPrefix, readers, Duration.ofSeconds(10));
-        }
-
-        ReadGate blockRead(String pathPrefix, int readers, Duration timeout) {
-            gate = new ReadGate(pathPrefix, new CountDownLatch(readers), new CountDownLatch(1), timeout);
-            return gate;
-        }
-
-        void coldReady(Instant ready) { coldReady = ready; }
-
-        void put(String path, byte[] bytes) { objects.put(path, new ObjectData(bytes, Instant.now())); }
-
-        @Override public boolean supports(ProviderType type) {
-            return type != ProviderType.LOCAL && type != ProviderType.SMB && type != ProviderType.NAS;
-        }
-        @Override public boolean objectStorage() { return true; }
-        @Override public Optional<Instant> requestColdRestore(StorageConnection connection, String key) {
-            return Optional.ofNullable(coldReady);
-        }
-        @Override public void checkConnectivity(StorageConnection config) {}
-        @Override public void testConnection(StorageConnection config) {}
-        @Override
-        public void testConnection(StorageConnection config, software.amazon.awssdk.auth.credentials.AwsCredentials credentials)
-                throws IOException {
-            if ("invalid-fixture".equals(credentials.accessKeyId())) throw new IOException("The storage probe rejected the credential");
-        }
-
-        @Override
-        public List<ScannedFileInfo> listFiles(StorageConnection config, String path) {
-            return objects.entrySet().stream()
-                    .filter(item -> !StoragePaths.isArchiveStagingKey(item.getKey()))
-                    .filter(item -> path.isEmpty() || item.getKey().equals(path) || item.getKey().startsWith(path + "/"))
-                    .map(item -> new ScannedFileInfo(item.getKey(), item.getValue().bytes.length,
-                            item.getValue().modified, "STANDARD")).toList();
-        }
-
-        @Override
-        public InputStream openReadStream(StorageConnection config, String path) throws IOException {
-            ReadGate current = gate;
-            if (current != null && path.startsWith(current.pathPrefix)) {
-                current.entered.countDown();
-                try {
-                    if (!current.release.await(current.timeout.toMillis(), TimeUnit.MILLISECONDS)) throw new IOException("Read gate timed out");
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    throw new IOException(interrupted);
-                }
-            }
-            byte[] bytes = objects.get(path).bytes.clone();
-            if (path.equals(corruptReads)) bytes[0] ^= 1;
-            return new ByteArrayInputStream(bytes);
-        }
-
-        @Override
-        public void writeStream(StorageConnection config, String path, InputStream data, long size, String storageClass)
-                throws IOException {
-            byte[] bytes = data.readAllBytes();
-            if (bytes.length != size) throw new IOException("Unexpected length");
-            put(path, bytes);
-        }
-
-        @Override public void deleteFile(StorageConnection config, String path) throws IOException {
-            if (path.equals(failDelete)) throw new IOException("Delete failed");
-            objects.remove(path);
-        }
-    }
-
-    record ReadGate(String pathPrefix, CountDownLatch entered, CountDownLatch release, Duration timeout) {
-        void awaitRead() {
-            await().atMost(timeout).until(() -> entered.getCount() == 0);
-        }
-    }
 }

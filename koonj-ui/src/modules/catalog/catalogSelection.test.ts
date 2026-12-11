@@ -9,8 +9,10 @@ import { catalogSearchResults } from './catalogSearchResults'
 import { fileAge, temperatureOf } from './fileDates'
 import { favoriteHref, favoriteKey } from './catalogFavorites'
 
-const local: CatalogLocationDTO = { id: 'local', name: 'Local', providerType: 'LOCAL', bucket: null, role: 'BOTH', active: true }
-const bucket: CatalogLocationDTO = { id: 's3', name: 'Bucket', providerType: 'AWS_S3', bucket: 'archive', role: 'BOTH', active: true }
+const local: CatalogLocationDTO = { id: 'local', name: 'Local', connectorId: 'local', preset: 'local', presetName: 'Local folder',
+  storageKind: 'MOUNTED', providerType: 'LOCAL', bucket: null, role: 'BOTH', active: true }
+const bucket: CatalogLocationDTO = { id: 's3', name: 'Bucket', connectorId: 's3', preset: 'aws', presetName: 'Amazon S3',
+  storageKind: 'OBJECT', providerType: 'AWS_S3', bucket: 'archive', role: 'BOTH', active: true }
 const folders = [{ name: 'docs', prefix: 'docs/', children: [] }, { name: 'photos', prefix: 'photos/', children: [] }]
 
 it('applies the configured temperature thresholds at both boundaries', () => {

@@ -1,9 +1,16 @@
 package uk.appsthatmatter.koonj.server.storageauth;
 
-import software.amazon.awssdk.auth.credentials.AwsCredentials;
-
 import java.time.Instant;
+import java.util.Map;
 
-record CredentialSnapshot(String version, AwsCredentials credentials, Instant expiresAt) {
+/**
+ * One version of a connection's secret values: the fields of a connector credential kind, such as
+ * {@code accessKeyId} and {@code secretAccessKey} for the {@code s3} connector's {@code access-keys}.
+ */
+record CredentialSnapshot(String version, String kind, Map<String, String> fields, Instant expiresAt) {
+    CredentialSnapshot {
+        fields = Map.copyOf(fields);
+    }
+
     @Override public String toString() { return "Storage credential snapshot"; }
 }

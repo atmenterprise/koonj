@@ -1,18 +1,35 @@
 package uk.appsthatmatter.koonj.server.connector;
 
 import uk.appsthatmatter.koonj.server.entity.EntryType;
+import uk.appsthatmatter.storage.connector.api.storage.StorageTier;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 
+/**
+ * A file, folder or link as Koonj catalogs it. {@code storageClass} is the provider's own class name, such as
+ * {@code GLACIER} or {@code Archive}; {@code tier} is its portable tier, or {@code null} when unknown.
+ */
 public record ScannedFileInfo(String relativePath, long sizeBytes, Instant lastModifiedAt, String storageClass,
-                              EntryType entryType, String symlinkTarget) {
+                              EntryType entryType, String symlinkTarget, StorageTier tier) {
     public ScannedFileInfo {
         // PostgreSQL timestamps are stored at microsecond precision.
         if (lastModifiedAt != null) lastModifiedAt = lastModifiedAt.truncatedTo(ChronoUnit.MICROS);
     }
 
+    public ScannedFileInfo(String relativePath, long sizeBytes, Instant lastModifiedAt, String storageClass,
+                           EntryType entryType, String symlinkTarget) {
+        this(relativePath, sizeBytes, lastModifiedAt, storageClass, entryType, symlinkTarget, null);
+    }
+
     public ScannedFileInfo(String path, long size, Instant modified, String storageClass) {
         this(path, size, modified, storageClass, EntryType.FILE, null);
+    }
+
+    /** Equal apart from the tier, which providers may report differently between listings and lookups. */
+    public boolean samePhysical(ScannedFileInfo other) {
+        return other != null && relativePath.equals(other.relativePath) && sizeBytes == other.sizeBytes
+                && java.util.Objects.equals(lastModifiedAt, other.lastModifiedAt)
+                && entryType == other.entryType && java.util.Objects.equals(symlinkTarget, other.symlinkTarget);
     }
 }

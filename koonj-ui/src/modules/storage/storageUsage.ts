@@ -32,7 +32,7 @@ export function summarizeUsage(connections: StorageLocationStatusDTO[], usage: S
     const location = locations.get(entry.connectionId)
     if (!location) continue
     addTotals(location.stored, entry)
-    if (isObjectStorage(location.connection.providerType)) {
+    if (isObjectStorage(location.connection)) {
       addTotals(object, entry)
       const name = entry.storageClass ?? 'STANDARD'
       const totals = location.classes.get(name) ?? emptyTotals()
@@ -45,7 +45,7 @@ export function summarizeUsage(connections: StorageLocationStatusDTO[], usage: S
   for (const entry of usage.reclaimed) {
     const source = locations.get(entry.sourceConnectionId)
     const target = locations.get(entry.targetConnectionId)
-    if (!source || !target || isObjectStorage(source.connection.providerType) || !isObjectStorage(target.connection.providerType)) continue
+    if (!source || !target || isObjectStorage(source.connection) || !isObjectStorage(target.connection)) continue
     addTotals(source.reclaimed, entry)
     addTotals(target.reclaimed, entry)
     addTotals(reclaimed, entry)

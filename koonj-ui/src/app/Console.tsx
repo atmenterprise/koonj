@@ -195,7 +195,8 @@ export default function Console({ project, projects, onProjectSwitch, refreshMem
           : page.path === '/integration' ? <Suspense fallback={<LoadingRows label="Loading integrations" />}>
             <IntegrationPage section={params.get('section')} navigate={navigate} projectId={project.id} />
           </Suspense>
-          : page.path === '/projects' ? <ProjectSettings projectCount={projects.length} canConfigureChannels={hasRole('KOONJ_ADMIN')} project={project}
+          : page.path === '/projects' ? <ProjectSettings projectCount={projects.length} canConfigureChannels={hasRole('KOONJ_ADMIN')}
+            canEnableConnectors={can('CONNECTOR_ENABLE')} project={project}
             refreshMemberships={refreshMemberships} projects={projects} onProjectSwitch={onProjectSwitch} />
           : page.path === '/admin' ? <Suspense fallback={<LoadingRows label="Loading administration" />}>
             <AdminPage section={params.get('section')} navigate={navigate} />
@@ -216,7 +217,8 @@ export default function Console({ project, projects, onProjectSwitch, refreshMem
             <SupportPage navigate={navigate} projectId={project.id} />
           </Suspense>
           : user?.roles.length ? <DashboardPage navigate={navigate} project={project} />
-          : <ProjectSettings projectCount={projects.length} canConfigureChannels={hasRole('KOONJ_ADMIN')} project={project} refreshMemberships={refreshMemberships} />}
+          : <ProjectSettings projectCount={projects.length} canConfigureChannels={hasRole('KOONJ_ADMIN')}
+            canEnableConnectors={can('CONNECTOR_ENABLE')} project={project} refreshMemberships={refreshMemberships} />}
       </main>
     </div>
     <NotificationPopup navigate={canViewActivity ? navigate : undefined} />

@@ -25,6 +25,9 @@
     <properties>
         <maven.compiler.release>21</maven.compiler.release>
         <spring-boot.version>3.5.16</spring-boot.version>
+        <!-- storage-connectors release: the connector API, the built-in local connector, the bundle runtime and the
+             bootstrap bundles used to migrate existing deployments. -->
+        <storage-connectors.version>0.1.0-SNAPSHOT</storage-connectors.version>
         <lombok.version>1.18.40</lombok.version>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <maven-assembly-plugin.version>3.7.1</maven-assembly-plugin.version>

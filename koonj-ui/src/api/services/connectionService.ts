@@ -1,9 +1,9 @@
 import { apiClient } from '../client'
-import type { ConnectionHealthDTO, CreateConnectionRequest, StorageConnectionDTO, StorageCredentialInput, StorageLocationStatusDTO, StorageUsageDTO } from '../types'
+import type { AuthOptions, ConnectionHealthDTO, CreateConnectionRequest, StorageConnectionDTO, StorageCredentialInput, StorageLocationStatusDTO, StorageUsageDTO } from '../types'
 
 export const connectionService = {
   async getAuthOptions(signal?: AbortSignal) {
-    return (await apiClient.get<{ awsDefaultChainAllowed: boolean; encryptedCredentialsAvailable: boolean }>('/connections/auth-options', { signal })).data
+    return (await apiClient.get<AuthOptions>('/connections/auth-options', { signal })).data
   },
   async getAwsExternalId(roleArn: string) {
     return (await apiClient.get<{ externalId: string }>('/connections/aws-external-id', { params: { roleArn } })).data

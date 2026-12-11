@@ -8,11 +8,11 @@ export function isUuidArchiveLink(file: FileMetadataDTO) {
 export function linkedBucket(file: FileMetadataDTO, locations: CatalogLocationDTO[]) {
   if (isUuidArchiveLink(file) && file.s3Key) {
     return locations.find(location => location.id === file.targetConnectionId
-      && location.active && isObjectStorage(location.providerType))
+      && location.active && isObjectStorage(location))
   }
   if (!file.symlinkTarget?.startsWith('s3://')) return undefined
   const name = file.symlinkTarget.slice(5).split('/')[0]
-  const candidates = locations.filter(location => location.active && isObjectStorage(location.providerType)
+  const candidates = locations.filter(location => location.active && isObjectStorage(location)
     && location.bucket === name)
   return file.targetConnectionId
     ? candidates.find(location => location.id === file.targetConnectionId)
@@ -59,7 +59,7 @@ export function planTransfers(location: CatalogLocationDTO | undefined, location
   const nestedFolders = new Set([...chosen].filter(path => !prefixes.has(path)))
   const filePaths = new Set(files.map(file => file.relativePath))
   const scopes = [...chosen, ...filePaths]
-  const cloud = isObjectStorage(location.providerType)
+  const cloud = isObjectStorage(location)
   const counts = new Map<string, number>()
   const regularIds: string[] = []
   const archivedBySource = new Map<string, { source: CatalogLocationDTO; ids: string[]; counts: Map<string, number>; total: number }>()
@@ -122,6 +122,6 @@ export function planTransfers(location: CatalogLocationDTO | undefined, location
 
 export function transferTargets(action: 'archive' | 'recall', source: CatalogLocationDTO, locations: CatalogLocationDTO[]) {
   return locations.filter(location => location.active && location.id !== source.id && (action === 'archive'
-    ? location.role !== 'SOURCE' && isObjectStorage(location.providerType)
-    : !isObjectStorage(location.providerType)))
+    ? location.role !== 'SOURCE' && isObjectStorage(location)
+    : !isObjectStorage(location)))
 }

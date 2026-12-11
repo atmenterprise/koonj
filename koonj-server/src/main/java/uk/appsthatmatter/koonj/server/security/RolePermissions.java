@@ -66,8 +66,10 @@ public class RolePermissions {
 
     public RoleMapping update(String role, Set<Permission> permissions) {
         if (!ROLES.contains(role)) throw new IllegalArgumentException("Unknown Koonj role");
-        if (KoonjRoles.ADMIN.equals(role) || permissions.contains(PERMISSIONS_MANAGE)) {
-            throw new IllegalArgumentException("Only administrators can manage role permissions, and administrator grants are fixed");
+        if (KoonjRoles.ADMIN.equals(role) || permissions.contains(PERMISSIONS_MANAGE)
+                || permissions.contains(CONNECTOR_INSTALL)) {
+            // Installing a connector runs third-party code inside the server, so only administrators may.
+            throw new IllegalArgumentException("Only administrators can manage role permissions or install connectors, and administrator grants are fixed");
         }
         return mapping(role, settings.save(new RolePermissionSettings(role, permissions)).getPermissions());
     }
