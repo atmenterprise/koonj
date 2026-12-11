@@ -66,6 +66,7 @@ public class ConnectorMigration implements SmartInitializingSingleton {
             return count;
         });
         if (migrated > 0) LOG.info("Migrated {} storage connections to connector ids", migrated);
+        administration.refreshBootstrap();
         for (String connectorId : connections.connectorIdsInUse()) {
             if (registry.isBuiltIn(connectorId)) continue;
             try {

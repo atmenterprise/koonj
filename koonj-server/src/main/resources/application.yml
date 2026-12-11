@@ -4,6 +4,13 @@ spring:
   threads:
     virtual:
       enabled: true
+  servlet:
+    multipart:
+      # Connector bundle uploads are the only multipart requests. 256MB matches the bundle verifier's limit.
+      max-file-size: 256MB
+      max-request-size: 257MB
+      # Spool larger uploads to disk rather than holding the raw request in memory.
+      file-size-threshold: 1MB
   mvc:
     async:
       request-timeout: ${KOONJ_REPORT_TIMEOUT:10m}

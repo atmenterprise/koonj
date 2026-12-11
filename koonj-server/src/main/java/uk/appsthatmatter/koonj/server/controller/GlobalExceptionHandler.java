@@ -8,6 +8,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.ErrorResponseException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -56,6 +57,11 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(ErrorResponseException.class)
     ResponseEntity<ErrorResponse> webError(ErrorResponseException failure) {
         return error(failure.getStatusCode(), failure.getBody().getDetail());
+    }
+
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    ResponseEntity<ErrorResponse> tooLarge(MaxUploadSizeExceededException failure) {
+        return error(HttpStatus.PAYLOAD_TOO_LARGE, "The upload is larger than the server accepts. Connector bundles may be up to 256 MB");
     }
 
     @ExceptionHandler(org.springframework.security.access.AccessDeniedException.class)

@@ -41,6 +41,7 @@ import java.util.UUID;
  */
 @Service
 public class ConnectorAdministration {
+    private static final Logger LOG = LoggerFactory.getLogger(ConnectorAdministration.class);
     private static final Logger AUDIT = LoggerFactory.getLogger("koonj.audit");
 
     private final ConnectorInstallationRepository installations;
@@ -153,6 +154,66 @@ public class ConnectorAdministration {
         if (bytes == null) return Optional.empty();
         VerifiedBundle verified = bundles.verifyBootstrap(bytes);
         return Optional.of(store(verified, bytes, ConnectorInstallation.Source.BOOTSTRAP, "System"));
+    }
+
+    /**
+     * Brings bootstrap installations in line with the bundles shipped with this server, at startup before any
+     * connector loads. Bootstrap bundles are unsigned and trusted only because they ship with Koonj, so they stop
+     * loading when a rebuilt or upgraded server ships different bytes. The shipped bundle replaces a bootstrap
+     * installation of the same version, and a different shipped version is installed beside the old one.
+     * Versions an administrator removed, and versions installed from the catalog or by upload, are left alone.
+     */
+    public void refreshBootstrap() {
+        var connectorIds = installations.findByStatusOrderByConnectorIdAscInstalledAtDesc(ConnectorInstallation.Status.INSTALLED)
+                .stream().filter(found -> found.getSource() == ConnectorInstallation.Source.BOOTSTRAP)
+                .map(ConnectorInstallation::getConnectorId).distinct().toList();
+        for (String connectorId : connectorIds) {
+            byte[] bytes = bundles.bootstrapBundle(connectorId).orElse(null);
+            if (bytes == null) {
+                LOG.warn("This server no longer ships bootstrap connector {}; install it from the catalog or by upload", connectorId);
+                continue;
+            }
+            try {
+                VerifiedBundle verified = bundles.verifyBootstrap(bytes);
+                var manifest = verified.manifest();
+                if (!manifest.id().equals(connectorId)) continue;
+                var existing = installations.findByConnectorIdAndVersion(connectorId, manifest.version());
+                if (existing.isEmpty()) {
+                    var installed = store(verified, bytes, ConnectorInstallation.Source.BOOTSTRAP, "System");
+                    AUDIT.info("connector.install id={} version={} sha256={} signer=null source=BOOTSTRAP actor=System",
+                            connectorId, installed.getVersion(), installed.getSha256());
+                } else if (existing.get().getStatus() == ConnectorInstallation.Status.INSTALLED
+                        && existing.get().getSource() == ConnectorInstallation.Source.BOOTSTRAP
+                        && !existing.get().getSha256().equals(verified.sha256())) {
+                    String previous = existing.get().getSha256();
+                    replaceBootstrap(existing.get().getId(), verified, bytes);
+                    AUDIT.info("connector.refresh id={} version={} sha256={} previous={} source=BOOTSTRAP actor=System",
+                            connectorId, manifest.version(), verified.sha256(), previous);
+                }
+            } catch (BundleException | RuntimeException failure) {
+                LOG.error("Could not refresh bootstrap connector {}: {}", connectorId, failure.getMessage());
+            }
+        }
+    }
+
+    private void replaceBootstrap(UUID installationId, VerifiedBundle verified, byte[] bytes) {
+        var manifest = verified.manifest();
+        transaction.executeWithoutResult(status -> {
+            ConnectorInstallation installation = installations.findById(installationId).orElseThrow();
+            // Another node may have refreshed it first.
+            if (installation.getSha256().equals(verified.sha256())) return;
+            installation.setApiVersion(manifest.apiVersion());
+            installation.setDisplayName(manifest.displayName());
+            installation.setSha256(verified.sha256());
+            installation.setSizeBytes(verified.size());
+            installation.setDescriptorJson(manifest.descriptor().toString());
+            installation.setInstalledAt(Instant.now());
+            installations.saveAndFlush(installation);
+            bundleData.deleteById(installationId);
+            bundleData.flush();
+            bundleData.saveAndFlush(new ConnectorBundleData(installationId, bytes));
+        });
+        registry.evictResolutions(manifest.id());
     }
 
     private Installed install(byte[] bytes, ConnectorInstallation.Source source) {
