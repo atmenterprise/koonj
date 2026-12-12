@@ -27,7 +27,8 @@ export interface AuthUser {
 }
 
 export type AuthState =
-  | { status: 'loading' | 'anonymous' | 'error'; user: null }
+  // 'insecure': the page is on plain HTTP outside localhost, where browsers disable the crypto sign-in needs.
+  | { status: 'loading' | 'anonymous' | 'insecure' | 'error'; user: null }
   | { status: 'authenticated'; user: AuthUser }
 
 const keycloak = new Keycloak({
@@ -66,6 +67,10 @@ export function subscribeToAuth(listener: () => void) {
 export const getAuthState = () => state
 
 export function initializeAuth() {
+  if (!window.isSecureContext) {
+    publish({ status: 'insecure', user: null })
+    return Promise.resolve()
+  }
   initialization ??= keycloak.init({
     onLoad: 'check-sso',
     flow: 'standard',

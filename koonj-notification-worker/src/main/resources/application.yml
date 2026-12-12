@@ -18,6 +18,13 @@ spring:
     scheduling:
       pool:
         size: 3
+  ssl:
+    bundle:
+      pem:
+        # Certificates the RabbitMQ client trusts: a PEM file, or the JVM's default CAs when empty.
+        rabbitmq:
+          truststore:
+            certificate: "${KOONJ_RABBITMQ_CA_FILE:}"
   rabbitmq:
     host: "${KOONJ_RABBITMQ_HOST:localhost}"
     port: ${KOONJ_RABBITMQ_PORT:5672}
@@ -26,6 +33,8 @@ spring:
     virtual-host: "${KOONJ_RABBITMQ_VHOST:koonj}"
     ssl:
       enabled: ${KOONJ_RABBITMQ_SSL:false}
+      # Naming a bundle turns TLS on even when enabled is false, so this is empty unless TLS is on.
+      bundle: ${koonj.rabbitmq-tls-bundle.${KOONJ_RABBITMQ_SSL:false}:}
     connection-timeout: 5s
     publisher-confirm-type: correlated
     publisher-returns: true
@@ -37,6 +46,9 @@ spring:
         prefetch: 1
 
 koonj:
+  # Looked up by spring.rabbitmq.ssl.bundle.
+  rabbitmq-tls-bundle:
+    "true": rabbitmq
   worker:
     poll-interval: ${KOONJ_NOTIFICATION_POLL_INTERVAL:1s}
     email-concurrency: ${KOONJ_NOTIFICATION_EMAIL_CONCURRENCY:2}

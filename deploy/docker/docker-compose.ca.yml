@@ -1,0 +1,30 @@
+# Trust a private certificate authority for outbound connections: storage, SMTP, webhooks, RabbitMQ and identity
+# providers. Use with docker-compose.yml from this directory and any other overlay.
+# Put the CA certificates in ./ca-bundle.crt (PEM), or set KOONJ_CA_BUNDLE_FILE, then:
+# docker compose -f docker-compose.yml -f docker-compose.ca.yml up -d --wait
+x-ca-bundle: &ca-bundle
+  type: bind
+  source: ${KOONJ_CA_BUNDLE_FILE:-./ca-bundle.crt}
+  target: /etc/koonj/ca-bundle.crt
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  koonj-server: &trust-ca-bundle
+    environment:
+      KOONJ_CA_BUNDLE: /etc/koonj/ca-bundle.crt
+    volumes:
+      - *ca-bundle
+
+  koonj-transfer-worker: *trust-ca-bundle
+
+  koonj-notification-worker: *trust-ca-bundle
+
+  koonj-fuse: *trust-ca-bundle
+
+  keycloak:
+    environment:
+      KC_TRUSTSTORE_PATHS: /etc/koonj/ca-bundle.crt
+    volumes:
+      - *ca-bundle

@@ -1,0 +1,34 @@
+# HTTPS for the console, API and Keycloak. Use with docker-compose.yml from this directory.
+# Put tls.crt and tls.key in ./certs, or set KOONJ_TLS_CERT_DIR, then:
+# docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d --wait
+services:
+  keycloak:
+    environment:
+      KC_HTTPS_CERTIFICATE_FILE: /etc/koonj/tls/${KOONJ_KEYCLOAK_TLS_CERT_FILE:-${KOONJ_TLS_CERT_FILE:-tls.crt}}
+      KC_HTTPS_CERTIFICATE_KEY_FILE: /etc/koonj/tls/${KOONJ_KEYCLOAK_TLS_KEY_FILE:-${KOONJ_TLS_KEY_FILE:-tls.key}}
+      # HTTP stays on for the Compose network. Keep the health port on HTTP too, as the health check uses it.
+      KC_HTTP_MANAGEMENT_SCHEME: http
+      # Browsers can now connect directly, so accept X-Forwarded-* only from known proxies.
+      KC_PROXY_TRUSTED_ADDRESSES: ${KOONJ_TRUSTED_PROXIES:-127.0.0.1}
+    ports:
+      - "${KOONJ_KEYCLOAK_HTTPS_BIND:-127.0.0.1}:${KOONJ_KEYCLOAK_HTTPS_PORT:-8543}:8443"
+    volumes:
+      - &koonj-tls-certificates
+        type: bind
+        source: ${KOONJ_TLS_CERT_DIR:-./certs}
+        target: /etc/koonj/tls
+        read_only: true
+        bind:
+          create_host_path: false
+
+  koonj-ui:
+    environment:
+      KOONJ_TLS_MODE: ${KOONJ_TLS_MODE:-redirect}
+      KOONJ_TLS_CERT_FILE: ${KOONJ_TLS_CERT_FILE:-tls.crt}
+      KOONJ_TLS_KEY_FILE: ${KOONJ_TLS_KEY_FILE:-tls.key}
+      KOONJ_UI_HTTPS_PORT: "${KOONJ_UI_HTTPS_PORT:-443}"
+    ports:
+      - "${KOONJ_UI_BIND:-0.0.0.0}:${KOONJ_UI_HTTPS_PORT:-443}:443"
+    volumes:
+      # A directory, so renewed files are visible inside the containers.
+      - *koonj-tls-certificates

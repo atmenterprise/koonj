@@ -38,6 +38,9 @@
             <includes>
                 <include>docker-compose.otel.yml</include>
                 <include>docker-compose.openobserve.yml</include>
+                <include>docker-compose.tls.yml</include>
+                <include>docker-compose.ca.yml</include>
+                <include>docker-compose.tls-internal.yml</include>
             </includes>
             <fileMode>0644</fileMode>
             <lineEnding>unix</lineEnding>
@@ -93,7 +96,21 @@
     </fileSets>
 
     <files>
+        <!-- RabbitMQ TLS listener -->
+        <file>
+            <source>../deploy/docker/rabbitmq/30-koonj-tls.conf</source>
+            <outputDirectory>rabbitmq</outputDirectory>
+            <fileMode>0644</fileMode>
+            <lineEnding>unix</lineEnding>
+        </file>
+
         <!-- Host & client helper scripts -->
+        <file>
+            <source>../deploy/scripts/tls/generate-dev-certs.sh</source>
+            <outputDirectory>.</outputDirectory>
+            <fileMode>0755</fileMode>
+            <lineEnding>unix</lineEnding>
+        </file>
         <file>
             <source>../deploy/scripts/fuse/setup-host-mount.sh</source>
             <outputDirectory>.</outputDirectory>

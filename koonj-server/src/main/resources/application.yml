@@ -1,3 +1,9 @@
+server:
+  # Address for the HTTP port. Empty listens on all interfaces.
+  address: ${KOONJ_SERVER_ADDRESS:}
+  # native: Tomcat accepts X-Forwarded-* from proxies on private addresses only.
+  forward-headers-strategy: ${KOONJ_FORWARD_HEADERS_STRATEGY:native}
+
 spring:
   application:
     name: koonj-server
@@ -28,6 +34,13 @@ spring:
           issuer-uri: "${KOONJ_AUTH_ISSUER_URI:http://localhost:8180/realms/koonj}"
           jwk-set-uri: "${KOONJ_AUTH_JWK_SET_URI:http://localhost:8180/realms/koonj/protocol/openid-connect/certs}"
           audiences: koonj-server
+  ssl:
+    bundle:
+      pem:
+        # Certificates the RabbitMQ client trusts: a PEM file, or the JVM's default CAs when empty.
+        rabbitmq:
+          truststore:
+            certificate: "${KOONJ_TRANSFER_RABBIT_CA_FILE:${KOONJ_RABBITMQ_CA_FILE:}}"
   rabbitmq:
     host: ${KOONJ_TRANSFER_RABBIT_HOST:${KOONJ_RABBITMQ_HOST:localhost}}
     port: ${KOONJ_TRANSFER_RABBIT_PORT:${KOONJ_RABBITMQ_PORT:5672}}
@@ -36,6 +49,8 @@ spring:
     virtual-host: ${KOONJ_TRANSFER_RABBIT_VHOST:${KOONJ_RABBITMQ_VHOST:/}}
     ssl:
       enabled: ${KOONJ_TRANSFER_RABBIT_SSL:${KOONJ_RABBITMQ_SSL:false}}
+      # Naming a bundle turns TLS on even when enabled is false, so this is empty unless TLS is on.
+      bundle: ${koonj.rabbitmq-tls-bundle.${KOONJ_TRANSFER_RABBIT_SSL:${KOONJ_RABBITMQ_SSL:false}}:}
     connection-timeout: 5s
     publisher-confirm-type: correlated
     publisher-returns: true
@@ -100,6 +115,19 @@ springdoc:
     path: /swagger-ui/start
 
 koonj:
+  # Looked up by spring.rabbitmq.ssl.bundle.
+  rabbitmq-tls-bundle:
+    "true": rabbitmq
+  server:
+    tls:
+      # Adds an HTTPS port beside the HTTP port, for installations without a reverse proxy.
+      enabled: ${KOONJ_SERVER_TLS_ENABLED:false}
+      port: ${KOONJ_SERVER_TLS_PORT:8443}
+      # PEM certificate chain and unencrypted PEM key.
+      certificate: ${KOONJ_SERVER_TLS_CERT:}
+      private-key: ${KOONJ_SERVER_TLS_KEY:}
+      # How often to check the files for a renewed certificate.
+      reload-interval: 1m
   connectors:
     # Signed connector catalog (HTTPS). Leave empty for offline deployments, which install by upload only.
     catalog-url: ${KOONJ_CONNECTOR_CATALOG_URL:}

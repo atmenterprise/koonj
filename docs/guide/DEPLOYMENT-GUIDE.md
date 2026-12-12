@@ -118,11 +118,14 @@ directory of the deployment ZIP:
 | ---- | -------- |
 | `docker-compose.yml` | The Docker stack with each `build:` section replaced by `appsthatmatter/koonj-<name>:${KOONJ_VERSION:-<version>}` |
 | `docker-compose.otel.yml`, `docker-compose.openobserve.yml` | Optional OpenObserve overlays |
+| `docker-compose.tls.yml` | Optional HTTPS overlay |
+| `docker-compose.tls-internal.yml`, `rabbitmq/` | Optional TLS overlay for PostgreSQL and RabbitMQ |
+| `docker-compose.ca.yml` | Optional overlay that trusts a private CA |
 | `.env.example` | Environment template with `KOONJ_VERSION` pinned to the release |
 | `keycloak/` | Realm template, `init-db.sql`, and the login theme |
 | `samba/` | Samba gateway configuration and entrypoint |
 | `openobserve-dashboards/` | OpenObserve dashboards |
-| `setup-host-mount.sh`, `mcp/`, `scripts/fuse/` | Host, MCP, and FUSE helper scripts |
+| `setup-host-mount.sh`, `generate-dev-certs.sh`, `mcp/`, `scripts/fuse/` | Host, development certificate, MCP, and FUSE helper scripts |
 
 The build derives the bundle's `docker-compose.yml` from
 `deploy/docker/docker-compose.yml`, so change only the source file. The build
@@ -252,6 +255,15 @@ configure `KOONJ_KEYCLOAK_BIND` for the appropriate host interface.
 Before the first start, set `KOONJ_PUBLIC_UI_URL` to the console URL. Keycloak
 uses it for the `koonj-ui` client's redirect URIs when it imports the realm. See
 [Keycloak Setup](#keycloak-setup).
+
+If a load balancer or TLS proxy sits in front of `koonj-ui`, set
+`KOONJ_TRUSTED_PROXIES` to its IP address or CIDR range, as seen by the
+`koonj-ui` container. Separate several with commas. The proxy must send
+`X-Forwarded-Proto` and keep the original `Host` header, including any
+non-default port. Koonj ignores forwarded headers from every other address.
+Docker can replace the proxy's address with the Docker network gateway, so
+check the client address in the `koonj-ui` access log.
+
 `KOONJ_IDENTITY_PROVIDERS` (empty by default) lists the Keycloak identity
 providers offered as sign-in shortcuts on the welcome page. Leave it empty
 unless you have enabled Google or GitHub in Keycloak. See
@@ -287,7 +299,163 @@ curl -sf http://localhost/actuator/health
 open http://localhost    # or http://<server-ip>
 ```
 
-### 5. Scale services
+### 5. Serve HTTP and HTTPS
+
+The console and API use HTTP by default. `docker-compose.tls.yml` adds HTTPS,
+and `KOONJ_TLS_MODE` selects what each port does:
+
+| `KOONJ_TLS_MODE` | HTTP port | HTTPS port |
+| ---------------- | --------- | ---------- |
+| `http` | Serves Koonj | Closed |
+| `both` | Serves Koonj | Serves Koonj |
+| `redirect` | Redirects to HTTPS | Serves Koonj |
+
+The mode defaults to `redirect` with the overlay and `http` without it.
+
+1. Put the certificate and key in `certs/` beside `docker-compose.yml`, or set
+   `KOONJ_TLS_CERT_DIR`. `tls.crt` is a PEM file with your certificate followed by any
+   intermediates. `tls.key` is its unencrypted PEM key. For local testing, run
+   `./generate-dev-certs.sh` (`../scripts/tls/generate-dev-certs.sh` from
+   `deploy/docker/` in a source checkout) and trust the `certs/ca.crt` it creates.
+2. Let Keycloak read the key. It runs as user 1000 and group 0, unlike Nginx, which
+   reads the key as root. On a Linux host:
+
+   ```bash
+   sudo chgrp 0 certs/tls.key && sudo chmod 640 certs/tls.key
+   ```
+
+   The overlay serves Keycloak over HTTPS on port 8543, using the same certificate. If
+   Keycloak has its own hostname, either use a certificate that covers both names or set
+   `KOONJ_KEYCLOAK_TLS_CERT_FILE` and `KOONJ_KEYCLOAK_TLS_KEY_FILE`.
+3. Set the URLs in `.env`. This example serves both protocols. For HTTPS only, use
+   `redirect`, list just the HTTPS origin and leave out `KOONJ_PUBLIC_UI_HTTP_URL`.
+
+   ```properties
+   KOONJ_TLS_MODE=both
+   KOONJ_PUBLIC_UI_URL=https://koonj.yourcompany.com
+   KOONJ_PUBLIC_UI_HTTP_URL=http://localhost
+   KOONJ_CORS_ALLOWED_ORIGINS=https://koonj.yourcompany.com,http://koonj.yourcompany.com,http://localhost
+   KOONJ_KEYCLOAK_EXTERNAL_URL=https://auth.yourcompany.com:8543
+   KOONJ_KEYCLOAK_HTTPS_BIND=0.0.0.0
+   ```
+
+   Keycloak's HTTPS port is bound to `127.0.0.1` unless you change
+   `KOONJ_KEYCLOAK_HTTPS_BIND`. The same port serves the Keycloak admin console, so
+   restrict access to `/admin` and `/realms/master` at your firewall or proxy where
+   possible. If your own proxy already serves Keycloak over HTTPS, keep the default bind
+   address, use the proxy's URL and add its address to `KOONJ_TRUSTED_PROXIES`.
+4. If Keycloak has already imported the realm, follow
+   [Moving an existing realm to HTTPS](#moving-an-existing-realm-to-https) after starting
+   the stack.
+5. Start the stack with the overlay:
+
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d --build --wait
+   ```
+
+Browser sign-in over HTTP is supported on `localhost` only. From other machines, the
+HTTP console shows a message asking for the HTTPS address. API clients can use HTTP from anywhere, but tokens and credentials sent over
+HTTP can be read on the network.
+
+To use a port other than 443, set `KOONJ_UI_HTTPS_PORT` and include the port in the
+console URL and CORS origin.
+
+**Renewing certificates.** Replace the files in the certificate directory, then run:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.tls.yml exec koonj-ui nginx -s reload
+```
+
+Keycloak reloads its certificate within an hour. Restart `keycloak` to apply it immediately.
+
+Certbot's `live/` files are symbolic links into `archive/`, so mount their common
+parent: set `KOONJ_TLS_CERT_DIR=/etc/letsencrypt`,
+`KOONJ_TLS_CERT_FILE=live/<domain>/fullchain.pem` and
+`KOONJ_TLS_KEY_FILE=live/<domain>/privkey.pem`. Keycloak cannot read Certbot's
+directories by default, because only root can open them. Either copy the renewed files to
+a separate directory in a Certbot deploy hook, with the group and mode from step 2, or
+give group 0 access to `live/` and `archive/`.
+
+**HSTS.** In `redirect` mode, `KOONJ_TLS_HSTS_MAX_AGE` tells browsers to refuse HTTP
+for the console's hostname for that many seconds. Enable it last, starting with a short
+value. Removing the setting does not clear it from browsers that have already seen it.
+
+**Load balancers.** If a load balancer already provides HTTPS, keep
+`KOONJ_TLS_MODE=http` and set `KOONJ_TRUSTED_PROXIES`. Using `redirect` behind a proxy
+that connects over HTTP causes a redirect loop.
+
+If `koonj-ui` does not start, run `docker compose logs koonj-ui`. It stops with the
+reason when the mode, certificate or key is invalid.
+
+### 6. Encrypt PostgreSQL and RabbitMQ connections (optional)
+
+Connections to PostgreSQL and RabbitMQ are unencrypted by default and stay inside the
+Compose network.
+
+**Bundled services.** `docker-compose.tls-internal.yml` makes Koonj and Keycloak connect
+over TLS and check the certificate and hostname.
+
+1. Put `ca.crt`, `tls.crt` and `tls.key` in `certs-internal/` beside
+   `docker-compose.yml`, or set `KOONJ_INTERNAL_TLS_DIR`. The certificate must cover the
+   names `postgres` and `rabbitmq`, so it is normally issued by a private CA. Keep it
+   separate from the console's certificate. For testing, run
+   `./generate-dev-certs.sh -d certs-internal`.
+2. Start the stack with the overlay. Add `-f docker-compose.tls.yml` to use HTTPS too.
+
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.tls-internal.yml up -d --build --wait
+   ```
+
+Both services still accept unencrypted connections, so other tools keep working.
+
+To renew, replace the files and run `docker compose restart postgres rabbitmq` with the
+same `-f` options. If the CA changes, recreate the other services as well. Koonj cannot
+connect once the certificate expires, so track its end date. Certificates from
+`generate-dev-certs.sh` last 397 days.
+
+**External services.** Leave the overlay out and set the connection details in `.env`:
+
+```properties
+KOONJ_DB_URL=jdbc:postgresql://db.yourcompany.com:5432/koonj?reWriteBatchedInserts=true&sslmode=verify-full&sslrootcert=/etc/koonj/ca-bundle.crt
+KEYCLOAK_DB_URL=jdbc:postgresql://db.yourcompany.com:5432/keycloak?sslmode=verify-full&sslrootcert=/etc/koonj/ca-bundle.crt
+KOONJ_RABBITMQ_HOST=mq.yourcompany.com
+KOONJ_RABBITMQ_PORT=5671
+KOONJ_RABBITMQ_SSL=true
+KOONJ_RABBITMQ_CA_FILE=/etc/koonj/ca-bundle.crt
+```
+
+For a private CA, mount it with `docker-compose.ca.yml` as described in the next section.
+It appears in the containers at the path used above.
+
+For RabbitMQ certificates from a public CA, leave `KOONJ_RABBITMQ_CA_FILE` empty. For
+PostgreSQL, replace `sslrootcert=...` with
+`sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory`. JAR installs use the same settings
+with paths on the host.
+
+### 7. Trust a private certificate authority (optional)
+
+Koonj checks certificates on outbound connections and trusts public CAs. If your storage,
+mail server, webhooks or RabbitMQ use certificates from a private CA, add that CA:
+
+1. Put the CA certificates, in PEM format, in `ca-bundle.crt` beside
+   `docker-compose.yml`, or set `KOONJ_CA_BUNDLE_FILE` to their location. Include only
+   your own CAs. Public CAs stay trusted.
+2. Add `docker-compose.ca.yml` to the Compose command, alongside any other overlays:
+
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.ca.yml up -d --build --wait
+   ```
+
+The overlay covers the server, both workers, the FUSE gateway and Keycloak, which uses it
+for identity providers and mail. A container stops with the reason if the file is missing
+or contains an invalid certificate. After changing the file, recreate the containers by
+adding `--force-recreate` to the command.
+
+If you run the images without Compose, mount the file and set `KOONJ_CA_BUNDLE` to its path
+in the container. For JAR installs, import the CA into a copy of the JVM's `cacerts` file
+with `keytool`, then add `-Djavax.net.ssl.trustStore=<path>` to `JAVA_OPTS`.
+
+### 8. Scale services
 
 ```bash
 # Scale API and transfer workers independently
@@ -373,9 +541,9 @@ KOONJ_PUBLIC_UI_URL=https://koonj.yourcompany.com \
 ```
 
 **Option B — Manual import via Admin Console:**
-1. Replace `${KOONJ_PUBLIC_UI_URL:http://localhost:8080}` in
-   `koonj-realm.json` with the console URL. The Admin Console does not resolve
-   placeholders.
+1. In `koonj-realm.json`, replace the `redirectUris` and `post.logout.redirect.uris`
+   values that contain `${KOONJ_PUBLIC_UI_...}` with the console URL followed by `/*`.
+   The Admin Console does not resolve placeholders.
 2. Open the Keycloak Admin Console
 3. Create a new realm named `koonj`
 4. Import `koonj-realm.json` from the Realm Settings
@@ -439,6 +607,35 @@ sudo nginx -t && sudo systemctl reload nginx
 
 **Windows (IIS):** Create a new website pointing to `C:\koonj\web` with a
 URL Rewrite rule that proxies `/api/*` to `http://localhost:8080`.
+
+### 8. Serve the API over HTTPS without a proxy (optional)
+
+The server can serve HTTPS itself, for API and MCP clients that connect to it directly.
+HTTP on port 8080 keeps working. The server provides the API only, so the console still
+needs Nginx or IIS. If those already provide HTTPS, you don't need this.
+
+```properties
+KOONJ_SERVER_TLS_ENABLED=true
+KOONJ_SERVER_TLS_PORT=8443
+KOONJ_SERVER_TLS_CERT=/opt/koonj/certs/tls.crt
+KOONJ_SERVER_TLS_KEY=/opt/koonj/certs/tls.key
+```
+
+Both files are PEM. The certificate file holds your certificate followed by any
+intermediates, and the key must be unencrypted and readable by the account that runs
+Koonj. RSA, EC and Ed25519 keys are supported. The server refuses to start if the files
+are missing, invalid or don't belong together.
+
+To allow only HTTPS from other machines, add `KOONJ_SERVER_ADDRESS=127.0.0.1`. Port 8080
+then accepts local connections only, which a proxy or health check on the same machine
+can still use.
+
+Koonj checks the files every minute and uses a renewed certificate without a restart. If
+the new files are invalid, it logs a warning and keeps the current certificate.
+
+With several server processes on one machine, give each its own `KOONJ_SERVER_TLS_PORT`.
+Docker Compose does not use these settings. See
+[Serve HTTP and HTTPS](#5-serve-http-and-https) instead.
 
 ### 8. Verify
 
@@ -918,7 +1115,11 @@ Koonj defaults to host or workload identity where available. Object storage can 
 | MinIO, RustFS, Scality and Custom S3 | `ENCRYPTED_CREDENTIALS` for access keys encrypted by Koonj, or `SECRET_REF` for AWS Secrets Manager. Prefer temporary sessions supplied through Secrets Manager where the provider supports them. |
 | AWS S3 using a legacy static key | `ENCRYPTED_CREDENTIALS` or `SECRET_REF`. Omit `endpointUrl` for AWS S3. |
 
-Custom S3 endpoints use HTTPS. The server setting `KOONJ_STORAGE_ALLOW_INSECURE_ENDPOINTS=true` is available for isolated development environments such as LocalStack. Deploy shared SaaS workers with egress restricted to approved object storage destinations, a trusted DNS resolver and separate worker roles from other services. Allow administrators to provision only the targets their projects need. Match worker mount permissions to Koonj project boundaries.
+Custom S3 endpoints use HTTPS. Set `KOONJ_STORAGE_ALLOW_INSECURE_ENDPOINTS=true` to also allow plain HTTP, for example with a local MinIO or LocalStack. For HTTPS endpoints that use a private CA, see [Trust a private certificate authority](#7-trust-a-private-certificate-authority-optional).
+
+> **Upgrading:** earlier Compose files ignored this setting and always allowed HTTP. Compose now uses the value in `.env`, and `.env.example` has always set it to `false`. Existing HTTP connections keep working, but to add or edit one, set it to `true`.
+
+Deploy shared SaaS workers with egress restricted to approved object storage destinations, a trusted DNS resolver and separate worker roles from other services. Allow administrators to provision only the targets their projects need. Match worker mount permissions to Koonj project boundaries.
 
 ### Test with LocalStack from Docker Compose
 
@@ -1178,6 +1379,8 @@ format the next time credentials are saved. The API still accepts and returns `p
 | Variable | Default | Description |
 | -------- | ------- | ----------- |
 | `KOONJ_DB_URL` | `jdbc:postgresql://localhost:5432/koonj` | JDBC connection URL |
+| `KEYCLOAK_DB_URL` | bundled PostgreSQL | Docker only: JDBC URL for Keycloak's database |
+| `KOONJ_INTERNAL_TLS_DIR` | `./certs-internal` | Docker only: host directory with the certificate files for `docker-compose.tls-internal.yml` |
 | `KOONJ_DB_USERNAME` | `koonj` | Database user |
 | `KOONJ_DB_PASSWORD` | — | Database password (**required**) |
 | `KOONJ_DDL_AUTO` | `update` | Hibernate DDL mode (`update`, `validate`, `none`) |
@@ -1185,6 +1388,28 @@ format the next time credentials are saved. The API still accepts and returns `p
 | `KOONJ_AUTH_ISSUER_URI` | `http://localhost:8180/realms/koonj` | Keycloak realm issuer |
 | `KOONJ_AUTH_JWK_SET_URI` | `…/protocol/openid-connect/certs` | Keycloak JWKS endpoint |
 | `KOONJ_CORS_ALLOWED_ORIGINS` | `http://localhost:5173` | Comma-separated CORS origins |
+| `KOONJ_FORWARD_HEADERS_STRATEGY` | `native` | How the server reads `X-Forwarded-*`: `native` (from proxies on private addresses), `framework` (from any client) or `none` |
+| `KOONJ_TRUSTED_PROXIES` | — | Docker UI only: comma-separated IP addresses or CIDR ranges of proxies in front of `koonj-ui` |
+| `KOONJ_CA_BUNDLE_FILE` | `./ca-bundle.crt` | Docker only: host path of the PEM file of private CAs for `docker-compose.ca.yml` |
+| `KOONJ_CA_BUNDLE` | — | Docker images only: path in the container to a PEM file of additional CAs. Set by `docker-compose.ca.yml` |
+| `KOONJ_STORAGE_ALLOW_INSECURE_ENDPOINTS` | `false` | Allow plain HTTP storage endpoints. Compose uses `true` if `.env` doesn't set it |
+| `KOONJ_TLS_MODE` | `http` | Docker UI only: `http`, `both` or `redirect`. Defaults to `redirect` with `docker-compose.tls.yml` |
+| `KOONJ_TLS_CERT_DIR` | `./certs` | Docker UI only: host directory with the certificate and key |
+| `KOONJ_TLS_CERT_FILE` | `tls.crt` | Docker UI only: PEM certificate chain, relative to the certificate directory |
+| `KOONJ_TLS_KEY_FILE` | `tls.key` | Docker UI only: unencrypted PEM key, relative to the certificate directory |
+| `KOONJ_UI_HTTPS_PORT` | `443` | Docker UI only: published HTTPS port, also used in redirects |
+| `KOONJ_PUBLIC_UI_URL` | `http://localhost` | Main console URL, used for invitations and Keycloak redirects |
+| `KOONJ_PUBLIC_UI_HTTP_URL` | — | Docker only: second console URL that Keycloak accepts, such as `http://localhost` |
+| `KOONJ_KEYCLOAK_HTTPS_PORT` | `8543` | Docker only: published Keycloak HTTPS port |
+| `KOONJ_KEYCLOAK_HTTPS_BIND` | `127.0.0.1` | Docker only: host address for the Keycloak HTTPS port |
+| `KOONJ_KEYCLOAK_TLS_CERT_FILE` | `KOONJ_TLS_CERT_FILE` | Docker only: Keycloak certificate chain, relative to the certificate directory |
+| `KOONJ_KEYCLOAK_TLS_KEY_FILE` | `KOONJ_TLS_KEY_FILE` | Docker only: Keycloak key, relative to the certificate directory |
+| `KOONJ_TLS_HSTS_MAX_AGE` | `0` | Docker UI only: HSTS lifetime in seconds, in `redirect` mode |
+| `KOONJ_SERVER_TLS_ENABLED` | `false` | JAR installs only: also serve the API over HTTPS |
+| `KOONJ_SERVER_TLS_PORT` | `8443` | JAR installs only: server HTTPS port |
+| `KOONJ_SERVER_TLS_CERT` | — | JAR installs only: path to the PEM certificate chain |
+| `KOONJ_SERVER_TLS_KEY` | — | JAR installs only: path to the unencrypted PEM key |
+| `KOONJ_SERVER_ADDRESS` | all interfaces | JAR installs only: address for the HTTP port, such as `127.0.0.1` |
 | `KOONJ_SERVER_PORT` | `8080` | Server HTTP port |
 | `KOONJ_MAX_THREADS` | `200` | Tomcat max threads |
 | `KOONJ_BASIC_AUTH_ENABLED` | `false` | Enable HTTP Basic Auth |
@@ -1227,6 +1452,7 @@ Point the worker at the same database as the API using `KOONJ_DB_URL`,
 | `KOONJ_RABBITMQ_PASSWORD` | required in production Compose | Broker password |
 | `KOONJ_RABBITMQ_VHOST` | `koonj` | Broker virtual host |
 | `KOONJ_RABBITMQ_SSL` | `false` | Enable AMQP over TLS |
+| `KOONJ_RABBITMQ_CA_FILE` | — | PEM file of CAs to trust for RabbitMQ. Empty uses public CAs. `KOONJ_TRANSFER_RABBIT_CA_FILE` overrides it for transfers |
 | `KOONJ_NOTIFICATION_DB_POOL_SIZE` | `4` | Worker PostgreSQL connection pool limit |
 | `KOONJ_NOTIFICATION_EMAIL_CONCURRENCY` | `2` | SMTP consumers per worker instance |
 | `KOONJ_NOTIFICATION_WEBHOOK_CONCURRENCY` | `2` | Webhook consumers per worker instance |
@@ -1329,7 +1555,8 @@ table before starting the new server.
 
 The `koonj-ui` client's `redirectUris` and `post.logout.redirect.uris` in
 `keycloak/koonj-realm.json` use the placeholder
-`${KOONJ_PUBLIC_UI_URL:http://localhost:8080}/*`. Keycloak resolves it from its
+`${KOONJ_PUBLIC_UI_URL:http://localhost:8080}/*`. A second entry uses
+`KOONJ_PUBLIC_UI_HTTP_URL` when set, and otherwise repeats the first. Keycloak resolves them from its
 environment when it imports the realm at startup with `--import-realm` or
 `kc.sh import`. Set `KOONJ_PUBLIC_UI_URL` to the console URL without a trailing
 slash, for example `https://koonj.yourcompany.com`. Docker Compose passes
@@ -1349,6 +1576,36 @@ realm, deploy the theme files, restart Keycloak, then select **Koonj realm →
 Realm settings → Themes → Login theme → koonj** and save. Keycloak skips
 startup imports for realms that already exist. Rebuild the development Keycloak
 container with `docker compose -f deploy/docker-compose.yml up -d --build keycloak`.
+
+### Moving an existing realm to HTTPS
+
+Keycloak does not import the realm again, so add the new console URLs to the installed
+`koonj-ui` client. In the Admin Console, open **Clients → koonj-ui** and add them to
+**Valid redirect URIs** and **Valid post logout redirect URIs**, or run the following.
+It replaces both lists, so include every URL you still use. Separate post logout URIs
+with `##`.
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.tls.yml exec keycloak bash -c '
+  cd /opt/keycloak/bin
+  ./kcadm.sh config credentials --server http://localhost:8080 --realm master \
+    --user "$KC_BOOTSTRAP_ADMIN_USERNAME" --password "$KC_BOOTSTRAP_ADMIN_PASSWORD"
+  id=$(./kcadm.sh get clients -r koonj -q clientId=koonj-ui --fields id --format csv --noquotes)
+  ./kcadm.sh update "clients/$id" -r koonj \
+    -s "redirectUris=[\"https://koonj.yourcompany.com/*\",\"http://localhost/*\"]" \
+    -s "attributes.\"post.logout.redirect.uris\"=https://koonj.yourcompany.com/*##http://localhost/*"
+'
+```
+
+Use the current administrator's credentials if they have changed since the first start.
+
+Changing `KOONJ_KEYCLOAK_EXTERNAL_URL` changes the issuer in every token. Users sign in
+again, and API clients must request new tokens. Update the callback URLs registered with
+Google and GitHub, which include the Keycloak URL.
+
+If you serve Koonj over HTTPS only, you can also set **Realm settings → General → Require
+SSL** to **External requests**. The realm template uses **None** so that HTTP deployments
+keep working.
 
 ### Google and GitHub sign-in and registration
 
@@ -1453,6 +1710,8 @@ Use a private client configuration or secret store and keep PATs out of version 
 ### Claude Desktop
 
 Install Node.js 20 or later and use `mcp/mcp-bridge.mjs` from the extracted deployment bundle or [mcp-bridge.mjs](../../deploy/scripts/mcp/mcp-bridge.mjs) from the repository. Put this entry under `mcpServers` in `claude_desktop_config.json`. Use absolute paths to your Node executable and the script. On Windows, double backslashes in JSON paths, or use forward slashes.
+
+If Koonj uses a certificate from a private CA, add `"NODE_EXTRA_CA_CERTS": "/absolute/path/to/ca.crt"` to the `env` settings of the bridge.
 
 ```json
 {
@@ -1623,12 +1882,12 @@ Search uses the project’s last-modified thresholds for `HOT`, `WARM`, and `COL
 - [ ] Change all default passwords in `.env` / `koonj.env`
 - [ ] Change Keycloak admin password and realm user passwords
 - [ ] Run Keycloak in production mode (not `start-dev`)
-- [ ] Enable HTTPS/TLS on the Nginx reverse proxy
+- [ ] Serve the console over HTTPS (`KOONJ_TLS_MODE=redirect`, or a TLS proxy in front of Koonj)
 - [ ] Bind PostgreSQL to `127.0.0.1` or use firewall rules
 - [ ] Bind Keycloak admin console to internal network only
 - [ ] Set `KOONJ_DDL_AUTO=validate` after initial schema creation
 - [ ] Restrict filesystem permissions on `koonj.env` (`chmod 600`)
-- [ ] Enable PostgreSQL SSL connections
+- [ ] Encrypt PostgreSQL and RabbitMQ connections if they leave the host (`docker-compose.tls-internal.yml`, or TLS settings for external services)
 - [ ] Review and harden `koonj-realm.json` (disable self-registration if needed)
 
 ---
