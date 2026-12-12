@@ -14,6 +14,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const [redirecting, setRedirecting] = useState(false)
   const providers = configuredProviders()
   const unavailable = auth.status === 'error'
+  const insecure = auth.status === 'insecure'
   const issue = unavailable ? 'Sign-in service unavailable' : null
   const lastIssue = useRef<string | null>(null)
   useEffect(() => {
@@ -46,14 +47,15 @@ export function AuthGate({ children }: { children: ReactNode }) {
     <section className="relative row-start-2 w-[min(100%,400px)] rounded-2xl border border-border bg-surface/90 p-8 text-center shadow-pop backdrop-blur-sm sm:p-10" aria-labelledby="auth-title">
       <span className="mx-auto mb-5 block size-12 bg-[url('/img/koonj-mark.svg')] bg-contain bg-center bg-no-repeat" aria-hidden="true" />
       <h1 id="auth-title" className="text-2xl font-semibold tracking-tight">Welcome to Koonj</h1>
-      {!issue && <p className="mt-2 text-sm text-muted-foreground">Sign in to browse storage, archive files, and track transfers.</p>}
-      <div className="mt-7 grid gap-2">
+      {insecure && <p className="mt-2 text-sm text-muted-foreground">Signing in needs a secure connection. Open Koonj using its https:// address, or ask your administrator for it.</p>}
+      {!issue && !insecure && <p className="mt-2 text-sm text-muted-foreground">Sign in to browse storage, archive files, and track transfers.</p>}
+      {!insecure && <div className="mt-7 grid gap-2">
         {unavailable ? <Button size="lg" variant="primary" icon="retry" onClick={() => window.location.reload()}>Try again</Button>
             : <>
               <Button size="lg" variant="primary" icon="user" disabled={redirecting} onClick={() => void redirect(auth.login)}>Sign In</Button>
               <Button size="lg" disabled={redirecting} onClick={() => void redirect(auth.register)}>Create Account</Button>
             </>}
-      </div>
+      </div>}
       {auth.status === 'anonymous' && providers.length > 0 && <>
         <div className="my-6 flex items-center gap-3 text-xs text-muted-foreground" role="separator">
           <span className="h-px flex-1 bg-border" />or<span className="h-px flex-1 bg-border" />

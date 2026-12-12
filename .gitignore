@@ -179,3 +179,8 @@ dist
 /koonj-server-archived/
 .DS_Store
 .storage-connectors/
+
+# TLS certificates and keys
+/deploy/docker/certs/
+*.key
+*.pem

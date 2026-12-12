@@ -158,11 +158,16 @@ jobs:
           test -s docker/ui/index.html
           test -f docker/ui/Dockerfile
           test -f docker/ui/default.conf.template
+          test -f docker/ui/koonj-locations.inc.template
+          test -x docker/ui/35-koonj-proxies.sh
+          test -x docker/ui/36-koonj-tls.sh
           test -x docker/ui/40-koonj-config.sh
           test -f docker/.env.example
           test -f docker/docker-compose.yml
           test -f docker/docker-compose.otel.yml
           test -f docker/docker-compose.openobserve.yml
+          test -f docker/docker-compose.tls.yml
+          test -x docker/generate-dev-certs.sh
           test -x docker/setup-host-mount.sh
           test -x docker/mcp/mcp-bridge.mjs
           test -f docker/samba/smb.conf
@@ -183,6 +188,8 @@ jobs:
           test -f docker-compose.yml
           test -f docker-compose.otel.yml
           test -f docker-compose.openobserve.yml
+          test -f docker-compose.tls.yml
+          test -x generate-dev-certs.sh
           test -f .env.example
           test -f keycloak/init-db.sql
           test -f keycloak/koonj-realm.json
@@ -210,6 +217,7 @@ jobs:
           done
           grep -q '^KOONJ_CONNECTOR_ALLOW_UNSIGNED=false' .env.example
           docker compose --env-file .env.example --profile smb -f docker-compose.yml config -q
+          docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.tls.yml config -q
           OPENOBSERVE_ROOT_EMAIL=ci@example.com OPENOBSERVE_ROOT_PASSWORD=ci-config-only \
             OPENOBSERVE_AUTHORIZATION='Basic Y2k=' \
             docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.otel.yml config -q
@@ -223,6 +231,7 @@ jobs:
           set -euo pipefail
           cd dist/koonj-*/docker
           docker compose --env-file .env.example --profile smb -f docker-compose.yml config -q
+          docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.tls.yml config -q
           OPENOBSERVE_ROOT_EMAIL=ci@example.com OPENOBSERVE_ROOT_PASSWORD=ci-config-only \
             OPENOBSERVE_AUTHORIZATION='Basic Y2k=' \
             docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.otel.yml config -q
@@ -230,3 +239,9 @@ jobs:
           docker build -t koonj-notification-worker:test -f notification-worker/Dockerfile notification-worker/
           docker build -t koonj-ui:test -f ui/Dockerfile ui/
           docker build -t koonj-fuse:test -f fuse/Dockerfile fuse/
+
+      - name: Test HTTP and HTTPS in the UI Image
+        run: .github/scripts/test-koonj-ui.sh koonj-ui:test
+
+      - name: Test Keycloak over HTTPS
+        run: .github/scripts/test-keycloak-tls.sh dist/koonj-*/docker

@@ -1,3 +1,7 @@
+server:
+  # native: Tomcat accepts X-Forwarded-* from proxies on private addresses only.
+  forward-headers-strategy: ${KOONJ_FORWARD_HEADERS_STRATEGY:native}
+
 spring:
   application:
     name: koonj-server

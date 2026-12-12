@@ -7,6 +7,10 @@
 # Environment variables used:
 #   KOONJ_API_UPSTREAM  — backend server address (default: koonj-server:8080)
 #
+# $koonj_trusted_proxy is written at startup from KOONJ_TRUSTED_PROXIES by
+# /docker-entrypoint.d/35-koonj-proxies.sh.
+# The HTTP and HTTPS server blocks are written from KOONJ_TLS_MODE by
+# /docker-entrypoint.d/36-koonj-tls.sh. They share koonj-locations.inc.
 # config.js is written at startup by /docker-entrypoint.d/40-koonj-config.sh.
 # =============================================================================
 
@@ -15,111 +19,24 @@ upstream koonj_api {
     keepalive 32;
 }
 
-server {
-    listen 80;
-    server_name _;
-
-    root /usr/share/nginx/html;
-    index index.html;
-
-    # ── Security headers ─────────────────────────────────────────────────────
-    add_header X-Frame-Options "SAMEORIGIN" always;
-    add_header X-Content-Type-Options "nosniff" always;
-    add_header X-XSS-Protection "1; mode=block" always;
-    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-
-    # ── Gzip compression ────────────────────────────────────────────────────
-    gzip on;
-    gzip_vary on;
-    gzip_min_length 1024;
-    gzip_types text/plain text/css application/json application/javascript
-               text/xml application/xml application/xml+rss text/javascript
-               image/svg+xml;
-
-    # ── API reverse proxy ────────────────────────────────────────────────────
-    location ~ ^/(swagger-ui|v3/api-docs)(/|$) {
-        proxy_pass http://koonj_api;
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
-
-    location = /api/v1/mcp/sse {
-        proxy_pass http://koonj_api;
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header Connection '';
-        proxy_http_version 1.1;
-        chunked_transfer_encoding on;
-        proxy_buffering off;
-        proxy_cache off;
-        proxy_read_timeout 86400s;
-        gzip off;
-        access_log off;
-    }
-
-    # Installs and upgrades download a bundle from the catalog, or receive an upload, before they answer.
-    location ^~ /api/v1/admin/connectors {
-        proxy_pass http://koonj_api;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header Connection "";
-        # Connector bundles are verified up to 256 MB.
-        client_max_body_size 257m;
-        proxy_request_buffering off;
-        proxy_read_timeout 600s;
-    }
-
-    location = /api/v1/mcp/message {
-        proxy_pass http://koonj_api;
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_http_version 1.1;
-        client_max_body_size 64k;
-    }
-
-    location /api/ {
-        proxy_pass http://koonj_api;
-        proxy_http_version 1.1;
-        proxy_set_header Host              $host;
-        proxy_set_header X-Real-IP         $remote_addr;
-        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header Connection        "";
-
-        # SSE / streaming support for event endpoints
-        proxy_buffering off;
-        proxy_cache off;
-        proxy_read_timeout 120s;
-        proxy_send_timeout 120s;
-
-        # Large file upload support
-        client_max_body_size 1G;
-    }
-
-    # ── Actuator health (optional — for monitoring integrations) ─────────────
-    location /actuator/health {
-        proxy_pass http://koonj_api;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header Connection "";
-    }
-
-    # ── Static assets with long cache ────────────────────────────────────────
-    location /assets/ {
-        expires 1y;
-        add_header Cache-Control "public, immutable";
-        try_files $uri =404;
-    }
-
-    # ── Runtime config (rewritten at container start, so never cache it) ────
-    location = /config.js {
-        expires epoch;
-        try_files $uri =404;
-    }
-
-    # ── SPA fallback ─────────────────────────────────────────────────────────
-    location / {
-        try_files $uri $uri/ /index.html;
-    }
+# ── Forwarded request details ────────────────────────────────────────────────
+# A trusted proxy may report the protocol the client used, for example when it
+# ends TLS in front of koonj-ui. From any other address X-Forwarded-* is ignored.
+map "$koonj_trusted_proxy:$http_x_forwarded_proto" $koonj_forwarded_proto {
+    "1:https" https;
+    "1:http"  http;
+    default   $scheme;
+}
+map $koonj_trusted_proxy $koonj_forwarded_for {
+    1       $proxy_add_x_forwarded_for;
+    default $remote_addr;
+}
+map $koonj_forwarded_proto $koonj_default_port {
+    https   443;
+    default 80;
+}
+# The public port comes from the Host header, or the protocol's default.
+map $http_host $koonj_forwarded_port {
+    "~:(?<koonj_host_port>[0-9]+)$" $koonj_host_port;
+    default                         $koonj_default_port;
 }
