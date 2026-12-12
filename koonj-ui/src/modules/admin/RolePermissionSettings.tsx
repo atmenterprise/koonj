@@ -7,6 +7,8 @@ import { Button } from '../../shared/ui/primitives'
 import { Card } from '../../shared/ui/layout'
 
 const matrixKey = ['permissions', 'matrix'] as const
+/** Fixed to administrators: installing a connector runs its code inside Koonj Server. */
+const adminOnly = new Set<Permission>(['PERMISSIONS_MANAGE', 'CONNECTOR_INSTALL'])
 const roleNames: Record<KoonjRole, string> = { KOONJ_ADMIN: 'Administrator', KOONJ_OPERATOR: 'Operator', KOONJ_VIEWER: 'Viewer' }
 
 export function RolePermissionSettings() {
@@ -77,7 +79,7 @@ export function RolePermissionSettings() {
             return <td key={role.role} className={changed ? 'bg-tone-yellow-bg/50 text-center' : 'text-center'}>
               <input type="checkbox" checked={checked}
                 aria-label={`${roleNames[role.role]} can ${permission.label.toLowerCase()}`}
-                disabled={!role.editable || permission.id === 'PERMISSIONS_MANAGE' || save.isPending}
+                disabled={!role.editable || adminOnly.has(permission.id) || save.isPending}
                 onChange={event => toggle(role.role, role.permissions, permission.id, event.target.checked)} />
             </td>
           })}

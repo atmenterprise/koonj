@@ -4,11 +4,14 @@ import { projectService, type Project } from '../../api/services/projectService'
 import { Dialog, LoadingRows } from '../../shared/ui/feedback'
 import { Avatar, Card, CopyField, EmptyState, PageHeader } from '../../shared/ui/layout'
 import { Badge, Button, Icon, count, date } from '../../shared/ui/primitives'
+import { ProjectConnectorSettings } from './ConnectorSettings'
 
 const ChannelEditor = lazy(() => import('./NotificationSettings').then(module => ({ default: module.ChannelEditor })))
 
-export function ProjectSettings({ project, refreshMemberships, canConfigureChannels, projectCount, projects, onProjectSwitch }: {
+export function ProjectSettings({ project, refreshMemberships, canConfigureChannels, canEnableConnectors, projectCount, projects, onProjectSwitch }: {
   project: Project; projectCount: number; canConfigureChannels?: boolean; refreshMemberships: () => void
+  /** Shows the project's storage connectors when set; true when the user may enable or disable them. */
+  canEnableConnectors?: boolean
   projects?: Project[]; onProjectSwitch?: (id: string) => void
 }) {
   const cache = useQueryClient()
@@ -154,6 +157,8 @@ export function ProjectSettings({ project, refreshMemberships, canConfigureChann
           </li>
         })}</ul> : <EmptyState icon="mail" title="No pending invitations" className="py-6" />}
       </Card>}
+
+      {canEnableConnectors !== undefined && <ProjectConnectorSettings canEnable={canEnableConnectors} />}
 
       {onProjectSwitch && otherProjects.length > 0 && <Card id="project-switch" title="Your other projects" description="Projects you belong to. Switching reloads the console." flush>
         <ul className="divide-y divide-divider">{otherProjects.map(item => <li key={item.id} className="flex items-center gap-3 px-5 py-3">

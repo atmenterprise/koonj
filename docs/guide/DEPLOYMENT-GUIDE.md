@@ -16,6 +16,7 @@
 - [Archive and Recall Workers](#archive-and-recall-workers)
 - [Project Workspaces & Private Projects](#project-workspaces--private-projects)
 - [Storage Authentication and Secret Stores](#storage-authentication-and-secret-stores)
+- [Storage Connectors](#storage-connectors)
 - [Configuration Reference](#configuration-reference)
 - [Keycloak Setup](#keycloak-setup)
 - [MCP Server & Integration](#mcp-server--integration)
@@ -1068,6 +1069,108 @@ For SaaS, use TLS at the proxy and keep request bodies, signing headers and runt
 
 ---
 
+## Storage Connectors
+
+Koonj reaches storage through connectors. Each connector is a signed `.connector.zip` bundle that runs in its own
+class loader inside the API server and transfer workers.
+
+| Connector | Presets | How it is available |
+| --- | --- | --- |
+| `local` | Local folder, NAS, NFS | Built in |
+| `smb` | SMB share mounted on the host | Installed automatically when connections use it, otherwise from the catalog or by upload |
+| `s3` | Amazon S3, MinIO, RustFS, Scality, other S3-compatible | Installed automatically when connections use it, otherwise from the catalog or by upload |
+| `gcs` | Google Cloud Storage | Catalog or upload |
+| `azure-blob` | Azure Blob Storage, ADLS Gen2 | Catalog or upload |
+
+The NFS preset refuses to start unless the path is an NFS mount, so a missing mount cannot fill the local disk.
+
+### Install and enable connectors
+
+1. Open **Administration → Connectors**. Install a version from the catalog, or upload a bundle. Only
+   administrators can install connectors, and only from an interactive sign-in: API keys, MCP clients and the agent
+   client are refused. Koonj verifies the bundle's signature and SHA-256, stores it in PostgreSQL, loads it once to
+   check it, and writes a `connector.install` entry to the `koonj.audit` log.
+2. In each project, open **Projects → Storage connectors** and enable the connector. Built-in connectors are always
+   enabled. New jobs use the newest installed version, and running jobs finish on the version they started with.
+   To hold a project on one version, call `PUT /api/v1/connectors/{id}/enabled` with
+   `{"enabled": true, "pinnedVersion": "1.2.0"}`.
+3. Create connections from **Storage**. The form is built from the connector's presets, options and credential
+   kinds.
+
+A connector cannot be removed while connections use it, or while a project is pinned to the version being removed.
+
+Built-in connectors, such as `local`, upgrade the same way: install a newer version from the catalog (**Upgrade** in
+**Administration → Connectors**) or upload one. Every project moves to it, since built-in connectors are always
+enabled. A bundle no newer than the built-in version is refused. Removing the newer bundles returns connections to
+the built-in version, so they can be removed while connections use them.
+Jobs holding the connector finish before its class loader is released.
+
+### Browse and download connectors
+
+The [storage connector catalog](https://storage-connectors.appsthatmatter.uk) lists every signed bundle and
+version, with download links to the GitHub release that published it. **Projects → Storage connectors** links to it.
+Inside Koonj, once `KOONJ_CONNECTOR_CATALOG_URL` is set, administrators see the same list under
+**Administration → Connectors** with **Install**. **Download** opens the bundle's
+GitHub release asset directly; Koonj does not relay the file.
+
+To use the published catalog, set:
+
+```sh
+KOONJ_CONNECTOR_CATALOG_URL=https://atmenterprise.github.io/storage-connectors/catalog.json
+# The base64 line between the BEGIN and END markers of release-keys.pub
+KOONJ_CONNECTOR_TRUSTED_KEYS=<release public key>
+```
+
+GitHub answers release downloads with a redirect to its asset storage on `*.githubusercontent.com`. When Koonj installs
+from the catalog it follows up to five redirects itself, and every hop must be HTTPS and inside
+`KOONJ_STORAGE_HOST_ALLOWLIST`. If you set an allowlist, include `atmenterprise.github.io`, `github.com` and
+`*.githubusercontent.com`. Deployments without internet access can download a bundle elsewhere, compare its SHA-256
+with the catalog, and upload it.
+
+### Catalog, signatures and hosts
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `KOONJ_CONNECTOR_CATALOG_URL` | — | HTTPS URL of the signed catalog index, such as `https://atmenterprise.github.io/storage-connectors/catalog.json`. Leave empty for offline deployments. |
+| `KOONJ_CONNECTOR_TRUSTED_KEYS` | — | Ed25519 public keys trusted to sign catalogs and bundles: PEM text, or the base64 line of each PEM key, separated by commas. |
+| `KOONJ_CONNECTOR_ALLOW_UNSIGNED` | `false` | Development only. Accepts unsigned catalogs and bundles. |
+| `KOONJ_CONNECTOR_ALLOW_UPLOAD` | `true` | Set `false` to install only from the catalog. Uploads must still be signed. |
+| `KOONJ_CONNECTOR_CACHE_DIR` | `${java.io.tmpdir}/koonj-connectors` | Cache of verified bundles. Compose mounts a volume at `/var/cache/koonj-connectors`. |
+| `KOONJ_STORAGE_HOST_ALLOWLIST` | — | Hosts that storage endpoints and the catalog may use: `host` or `*.domain`, comma separated. Empty allows any host. |
+| `KOONJ_AZURE_ALLOW_DEFAULT_CREDENTIAL` | `false` | Lets Azure connections use this deployment's own Azure identity. |
+| `KOONJ_GCP_ALLOW_ADC` | `false` | Lets Google Cloud Storage connections use this deployment's Application Default Credentials. |
+
+Keep both identity settings `false` on shared deployments, as with `KOONJ_AWS_ALLOW_DEFAULT_CHAIN`: when enabled, any
+project that can manage storage can use the deployment's own cloud permissions. Set the same values on the API
+server and every transfer worker. Workers load connectors from PostgreSQL, so they need no separate installation.
+
+Connector tuning uses `KOONJ_CONNECTOR_<ID>_<SETTING>`, for example `KOONJ_CONNECTOR_GCS_CHUNK_SIZE`. The S3
+connector still reads `KOONJ_S3_MAX_CONNECTIONS` and `KOONJ_S3_CONNECTION_ACQUIRE_TIMEOUT`.
+
+### Checksums
+
+Koonj computes SHA-256 for every archived file and remains the source of truth. When a provider also stores MD5 or
+CRC32C (for example Azure Content-MD5 or Google Cloud Storage CRC32C), Koonj compares those values after the upload
+too and fails the file on a mismatch.
+
+### Upgrade from a release without connectors
+
+Start the new release once with `KOONJ_DDL_AUTO=update`, the default. If you normally run with `validate` or
+`none`, switch to `update` for this start. At startup Koonj:
+
+1. Adds the connector columns and tables. On PostgreSQL it also makes `provider_type` nullable and allows the
+   `CONNECTOR_IDENTITY` authentication mode.
+2. Maps every connection to a connector, preset and options: `LOCAL` and `NAS` map to `local`, `SMB` to `smb`, and
+   the S3 providers to `s3` with the matching preset. Region, object prefix and path-style settings become options.
+3. Installs the `smb` and `s3` bundles shipped with the server, only if connections use them, and enables them only
+   in those projects.
+
+Encrypted credentials keep working: envelopes written by earlier releases still decrypt, and Koonj writes the new
+format the next time credentials are saved. The API still accepts and returns `providerType`, `region`,
+`objectPrefix` and `pathStyleAccessEnabled` for existing clients.
+
+---
+
 ## Configuration Reference
 
 ### Environment variables
@@ -1204,7 +1307,9 @@ Open **Administration → Permissions** to change Operator and Viewer permission
 across projects. Keycloak assigns roles to users. Koonj combines the grants from
 all roles on the signed-in account and still enforces project membership.
 Administrator permissions are fixed. Operators can view Storage status by
-default. Storage management is a separate permission.
+default. Storage management is a separate permission. **Install storage
+connectors** stays with administrators, because connectors run inside the
+server. **Enable storage connectors** can be granted to other roles.
 
 For a deployment that already has projects and manages its schema manually,
 reapply the project workspace migration to create the role permission settings
@@ -1500,7 +1605,7 @@ mcp_post "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"
 
 | Tool | Required permission |
 | --- | --- |
-| `list_storage_locations`, `search_catalog_files`, `get_file_details`, `get_file_lineage` | `CATALOG_VIEW` |
+| `list_storage_locations`, `list_connectors`, `search_catalog_files`, `get_file_details`, `get_file_lineage` | `CATALOG_VIEW` |
 | `get_storage_status` | `STORAGE_VIEW` |
 | `queue_archive` | `TRANSFER_RUN`, plus `TRANSFER_PURGE` for `PURGE` |
 | `queue_recall`, `sync_recall_file` | `TRANSFER_RUN` |

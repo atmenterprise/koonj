@@ -6,6 +6,8 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Component;
+import uk.appsthatmatter.koonj.server.connectorruntime.ConnectorAdministration;
+import uk.appsthatmatter.koonj.server.security.ProjectScope;
 import uk.appsthatmatter.koonj.server.dto.*;
 import uk.appsthatmatter.koonj.server.entity.*;
 import uk.appsthatmatter.koonj.server.security.Permission;
@@ -44,6 +46,7 @@ public class McpTools {
     private final JobService jobs;
     private final TemperaturePolicyService policy;
     private final RolePermissions permissions;
+    private final ConnectorAdministration connectorAdministration;
     private final Map<String, Tool> tools = new LinkedHashMap<>();
 
     private enum Temperature { HOT, WARM, COLD }
@@ -67,7 +70,9 @@ public class McpTools {
 
     public McpTools(ConnectionService connections, CatalogScanService catalog, CatalogMetadataService metadata,
                     FileLineageService lineage, FileTransferService transfers, JobService jobs,
-                    TemperaturePolicyService policy, RolePermissions permissions, HealthEndpoint health) {
+                    TemperaturePolicyService policy, RolePermissions permissions, HealthEndpoint health,
+                    ConnectorAdministration connectorAdministration) {
+        this.connectorAdministration = connectorAdministration;
         this.connections = connections;
         this.catalog = catalog;
         this.metadata = metadata;
@@ -79,8 +84,16 @@ public class McpTools {
 
         tool("list_storage_locations", "List active storage locations and their provider types.", CATALOG_VIEW,
                 (args, grants) -> connections.catalogLocations().stream().filter(CatalogLocationResponse::active)
-                        .map(location -> new Location(location.id(), location.name(), location.providerType(),
-                                locationType(location), location.role(), "ACTIVE")).toList());
+                        .map(location -> new Location(location.id(), location.name(), location.connectorId(),
+                                location.preset(), location.providerType(), locationType(location), location.role(),
+                                "ACTIVE")).toList());
+        // Read-only: installing connectors runs code in the server, so it is never offered over MCP.
+        tool("list_connectors", "List the storage connectors this project can use, with their presets and capabilities.",
+                CATALOG_VIEW, (args, grants) -> connectorAdministration.forProject(ProjectScope.id(), true).stream()
+                        .map(connector -> new ConnectorSummary(connector.id(), connector.version(),
+                                connector.displayName(), connector.builtIn(),
+                                connector.descriptor().path("presets").findValuesAsText("id"),
+                                connector.descriptor().path("capabilities"))).toList());
         tool("get_storage_status", "Show connectivity, available capacity, catalog item count and storage savings. "
                         + "Provide connectionId to probe only that location.", STORAGE_VIEW,
                 (args, grants) -> storageStatus(args.uuid("connectionId")), uuid("connectionId", false));
@@ -144,11 +157,15 @@ public class McpTools {
         if (!grants.contains(permission)) throw new PermissionDenied(permission);
     }
 
-    private record Location(UUID id, String name, ProviderType provider, String type, StorageRole role, String state) {}
+    private record ConnectorSummary(String id, String version, String displayName, boolean builtIn, List<String> presets,
+                                    com.fasterxml.jackson.databind.JsonNode capabilities) {}
 
+    private record Location(UUID id, String name, String connectorId, String preset, ProviderType provider, String type,
+                            StorageRole role, String state) {}
+
+    /** The connector id in upper case, as earlier clients read {@code LOCAL}, {@code SMB} and {@code S3}. */
     private static String locationType(CatalogLocationResponse location) {
-        if (location.bucket() != null) return "S3";
-        return location.providerType() == ProviderType.SMB ? "SMB" : "LOCAL";
+        return location.connectorId() == null ? "UNKNOWN" : location.connectorId().toUpperCase(java.util.Locale.ROOT);
     }
 
     private Object storageStatus(UUID location) {

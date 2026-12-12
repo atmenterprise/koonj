@@ -1,19 +1,25 @@
 import { useScanMutation, useTestConnection } from '../../api/hooks/mutations'
-import { isObjectStorage } from '../../api/mappers'
+import { isObjectStorage, connectorLabel } from '../../api/mappers'
 import { usePermissions } from '../../auth/WorkspacePermissions'
 import type { StorageConnectionDTO } from '../../api/types'
 import type { Navigate } from '../../shared/ui/feedback'
 import { Button, Icon } from '../../shared/ui/primitives'
-import { providers } from './StorageConnectivity'
-import { authModes } from './storageAuthentication'
+import { ConnectorIcon, hasBrandMark } from '../../shared/ui/ConnectorIcon'
+import { authModes, identityModes } from './storageAuthentication'
+
+/** Labels for common connector options. Others show their name. */
+const optionLabels: Record<string, string> = {
+  region: 'Region', prefix: 'Object prefix', pathStyle: 'Path-style access', projectId: 'Project ID',
+}
 
 export const connectionDetailsId = (connection: StorageConnectionDTO) => 'connection-details-' + connection.id
 
 export function ConnectionName({ connection }: { connection: StorageConnectionDTO }) {
-  const cloud = isObjectStorage(connection.providerType)
+  const cloud = isObjectStorage(connection)
   return <div className="connection-row-name">
-    <span className={`icon-tile ${cloud ? 'blue' : 'neutral'}`}><Icon name={cloud ? 'cloud' : 'drive'} size={16} /></span>
-    <div><strong>{connection.name}</strong><small>{providers[connection.providerType]}</small></div>
+    <span className={`icon-tile ${cloud && !hasBrandMark(connection.connectorId, connection.preset) ? 'blue' : 'neutral'}`}>
+      <ConnectorIcon connectorId={connection.connectorId} preset={connection.preset} kind={cloud ? 'OBJECT' : 'MOUNTED'} size={16} /></span>
+    <div><strong>{connection.name}</strong><small>{connectorLabel(connection)}</small></div>
   </div>
 }
 
@@ -34,19 +40,21 @@ export function ConnectionDetailsRow({ connection, navigate, expanded, onEdit, o
   const scan = useScanMutation()
   const test = useTestConnection()
   const { can } = usePermissions()
-  const cloud = isObjectStorage(connection.providerType)
+  const cloud = isObjectStorage(connection)
 
   return <tr id={connectionDetailsId(connection)} className="connection-row-details details-row" role="row" hidden={!expanded}>
     <td colSpan={5}>
       {expanded && <div className="connection-details">
         <dl className="live-metadata">
-          <div><dt>Authentication</dt><dd>{authModes[connection.authMode]}</dd></div>
-          {cloud && <>
-            <div><dt>Endpoint URL</dt><dd>{connection.endpointUrl ?? 'Provider default'}</dd></div>
-            <div><dt>Region</dt><dd>{connection.region ?? 'Provider default'}</dd></div>
-            {connection.objectPrefix && <div><dt>Object prefix</dt><dd>{connection.objectPrefix}</dd></div>}
-            <div><dt>Path-style access</dt><dd>{connection.pathStyleAccessEnabled ? 'Enabled' : 'Disabled'}</dd></div>
-          </>}
+          <div><dt>Connector</dt><dd>{connection.connectorId ?? 'Unknown'}{connection.storageKind ? ''
+            : ' (not installed)'}</dd></div>
+          <div><dt>Authentication</dt><dd>{authModes[connection.authMode]}
+            {connection.identityMode && ` · ${identityModes[connection.identityMode] ?? connection.identityMode}`}</dd></div>
+          {cloud && <div><dt>Endpoint URL</dt><dd>{connection.endpointUrl ?? 'Provider default'}</dd></div>}
+          {Object.entries(connection.options ?? {}).map(([name, value]) => <div key={name}>
+            <dt>{optionLabels[name] ?? name}</dt>
+            <dd>{typeof value === 'boolean' ? (value ? 'Enabled' : 'Disabled') : String(value)}</dd>
+          </div>)}
         </dl>
         <div className="row-actions">
           {can('CATALOG_VIEW') && <Button onClick={() => navigate('/explorer?' + new URLSearchParams({ endpoint: connection.id }))}>Browse Catalog</Button>}

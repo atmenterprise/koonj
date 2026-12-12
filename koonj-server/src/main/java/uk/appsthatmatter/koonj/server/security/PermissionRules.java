@@ -15,6 +15,8 @@ public final class PermissionRules {
     public static final String OBSERVABILITY_VIEW = CHECK + "OBSERVABILITY_VIEW" + END;
     public static final String INTEGRATIONS_MANAGE = CHECK + "INTEGRATIONS_MANAGE" + END;
     public static final String PROJECTS_MANAGE = CHECK + "PROJECTS_MANAGE" + END;
+    public static final String CONNECTOR_INSTALL = CHECK + "CONNECTOR_INSTALL" + END;
+    public static final String CONNECTOR_ENABLE = CHECK + "CONNECTOR_ENABLE" + END;
 
     public static final String CATALOG_SCAN = CATALOG_OPERATE + " or " + STORAGE_MANAGE;
     public static final String POLICY_READ = CATALOG_VIEW + " or " + POLICY_MANAGE;

@@ -7,15 +7,19 @@ import java.util.regex.Pattern;
 
 public final class StoragePaths {
     public static final String ARCHIVE_STAGING_PREFIX = ".koonj-transfer/";
+    /** Prefix of the archive references that stubs point at: {@code koonj-ref://<file id>}. */
+    public static final String ARCHIVE_REFERENCE = "koonj-ref://";
 
     private static final Pattern ARCHIVE_STAGING_KEY = Pattern.compile(ARCHIVE_STAGING_PREFIX
             + "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:-previous)?");
 
     private StoragePaths() {}
 
+    /** The provider key of {@code relativeKey}, below the connection's {@code prefix} option. */
     public static String objectKey(StorageConnection connection, String relativeKey) {
-        String prefix = connection.getObjectPrefix();
-        return prefix == null ? relativeKey : prefix + "/" + relativeKey;
+        String prefix = connection.option("prefix");
+        if (prefix != null) prefix = trimSlashes(prefix);
+        return prefix == null || prefix.isEmpty() ? relativeKey : prefix + "/" + relativeKey;
     }
 
     public static boolean isArchiveStagingKey(String key) {

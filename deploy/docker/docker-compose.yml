@@ -117,6 +117,14 @@ services:
       KOONJ_AWS_EXTERNAL_ID_NAMESPACE: "${KOONJ_AWS_EXTERNAL_ID_NAMESPACE:-}"
       KOONJ_AWS_ALLOW_DEFAULT_CHAIN: "${KOONJ_AWS_ALLOW_DEFAULT_CHAIN:-true}"
       KOONJ_AWS_SECRETS_REGION: "${KOONJ_AWS_SECRETS_REGION:-}"
+      KOONJ_CONNECTOR_CATALOG_URL: "${KOONJ_CONNECTOR_CATALOG_URL:-}"
+      KOONJ_CONNECTOR_TRUSTED_KEYS: "${KOONJ_CONNECTOR_TRUSTED_KEYS:-}"
+      KOONJ_CONNECTOR_ALLOW_UNSIGNED: "${KOONJ_CONNECTOR_ALLOW_UNSIGNED:-false}"
+      KOONJ_CONNECTOR_ALLOW_UPLOAD: "${KOONJ_CONNECTOR_ALLOW_UPLOAD:-true}"
+      KOONJ_CONNECTOR_CACHE_DIR: /var/cache/koonj-connectors
+      KOONJ_STORAGE_HOST_ALLOWLIST: "${KOONJ_STORAGE_HOST_ALLOWLIST:-}"
+      KOONJ_AZURE_ALLOW_DEFAULT_CREDENTIAL: "${KOONJ_AZURE_ALLOW_DEFAULT_CREDENTIAL:-false}"
+      KOONJ_GCP_ALLOW_ADC: "${KOONJ_GCP_ALLOW_ADC:-false}"
       KOONJ_DB_URL: "jdbc:postgresql://postgres:5432/${KOONJ_DB_NAME:-koonj}?reWriteBatchedInserts=true"
       KOONJ_DB_USERNAME: ${KOONJ_DB_USERNAME:-koonj}
       KOONJ_DB_PASSWORD: ${KOONJ_DB_PASSWORD}
@@ -156,8 +164,9 @@ services:
         -XX:MaxRAMPercentage=75.0
         -XX:InitialRAMPercentage=50.0
         -Djava.security.egd=file:/dev/./urandom
-    volumes: &koonj-server-volumes
+    volumes:
       - ${KOONJ_DATA_MOUNT:-${KOONJ_FUSE_BACKING_DIR:-./data}}:/mnt/koonj:rw
+      - koonj_connector_cache:/var/cache/koonj-connectors
     healthcheck: &koonj-server-healthcheck
       test: ['CMD', 'curl', '-sf', 'http://localhost:8080/actuator/health']
       interval: 15s
@@ -192,7 +201,10 @@ services:
       KOONJ_TRANSFER_TENANT_INTERACTIVE_JOBS: "${KOONJ_TRANSFER_TENANT_INTERACTIVE_JOBS:-1}"
       KOONJ_TRANSFER_BACKEND_JOBS: "${KOONJ_TRANSFER_BACKEND_JOBS:-8}"
       KOONJ_STORAGE_ALLOW_INSECURE_ENDPOINTS: "true"
-    volumes: *koonj-server-volumes
+    volumes:
+      - ${KOONJ_DATA_MOUNT:-${KOONJ_FUSE_BACKING_DIR:-./data}}:/mnt/koonj:rw
+      # Each container extracts bundles into its own cache; the database holds the installed bundles.
+      - koonj_transfer_connector_cache:/var/cache/koonj-connectors
     healthcheck: *koonj-server-healthcheck
     deploy: *koonj-server-deploy
     networks:
@@ -369,6 +381,8 @@ services:
       - koonj-internal
 
 volumes:
+  koonj_connector_cache:
+  koonj_transfer_connector_cache:
   koonj_rabbitmq_data:
   koonj_pgdata:
     driver: local

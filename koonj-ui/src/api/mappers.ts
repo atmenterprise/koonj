@@ -1,9 +1,19 @@
 import { bytes } from '../shared/format'
-import type { DashboardSummaryDTO, FileMetadataDTO, JobStatus, PaginatedFileResponse, ProviderType,
+import type { ConnectorRef, DashboardSummaryDTO, FileMetadataDTO, JobStatus, PaginatedFileResponse,
   StorageState, TransferJobDTO } from './types'
 
-export function isObjectStorage(provider: ProviderType) {
-  return provider !== 'LOCAL' && provider !== 'NAS' && provider !== 'SMB'
+const mountedConnectors = new Set(['local', 'smb'])
+
+/** Whether a connection is object storage. The server reports this from the connector's descriptor. */
+export function isObjectStorage(location: Pick<ConnectorRef, 'storageKind' | 'connectorId'>) {
+  if (location.storageKind) return location.storageKind === 'OBJECT'
+  // The connector is not installed here: assume object storage unless it is one of the mounted built-ins.
+  return !!location.connectorId && !mountedConnectors.has(location.connectorId)
+}
+
+/** A short label for where a connection lives, such as "MinIO" or "NFS". */
+export function connectorLabel(location: Pick<ConnectorRef, 'presetName' | 'connectorId'>) {
+  return location.presetName ?? location.connectorId ?? 'Unknown storage'
 }
 
 export function isActiveJob(job: TransferJobDTO) {

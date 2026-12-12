@@ -1,7 +1,8 @@
+import { connectorLabel } from '../../api/mappers'
 import { useState } from 'react'
 import { useDeleteConnection, useScanSourcesMutation } from '../../api/hooks/mutations'
 import { useConnections } from '../../api/hooks/queries'
-import { providerTypes, type ProviderType, type StorageConnectionDTO } from '../../api/types'
+import type { StorageConnectionDTO } from '../../api/types'
 import { usePermissions } from '../../auth/WorkspacePermissions'
 import { ApiPageState } from '../../shared/ui/ApiPageState'
 import { Dialog, type Navigate } from '../../shared/ui/feedback'
@@ -10,7 +11,7 @@ import { ConnectionActions, ConnectionDetailsRow, ConnectionName } from './Conne
 import { createColumnHelper, tableFeatures, useTable } from '@tanstack/react-table'
 import { DataTable } from '../../components/ui/data-table'
 import { ConnectionSettings } from './ConnectionSettings'
-import { providers, roles } from './StorageConnectivity'
+import { roles } from './StorageConnectivity'
 
 const pageSize = 12
 const noConnections: StorageConnectionDTO[] = []
@@ -23,13 +24,13 @@ const roleFilters = [
 ] as const
 type RoleFilter = typeof roleFilters[number]['value']
 
-function filterConnections(connections: StorageConnectionDTO[], search: string, role: RoleFilter, provider: ProviderType | '') {
+function filterConnections(connections: StorageConnectionDTO[], search: string, role: RoleFilter, provider: string) {
   const term = search.trim().toLowerCase()
   return connections.filter(connection => {
     if (role !== 'all' && connection.role !== role && connection.role !== 'BOTH') return false
-    if (provider && connection.providerType !== provider) return false
+    if (provider && connectorLabel(connection) !== provider) return false
     return !term || [connection.name, connection.basePathOrBucket, connection.endpointUrl, connection.region,
-      connection.providerType, providers[connection.providerType]].some(value => value?.toLowerCase().includes(term))
+      connection.connectorId, connectorLabel(connection)].some(value => value?.toLowerCase().includes(term))
   })
 }
 
@@ -39,7 +40,7 @@ export function StorageConnectionsPage({ navigate }: { navigate: Navigate }) {
   const connections = useConnections()
   const [search, setSearch] = useState('')
   const [role, setRole] = useState<RoleFilter>('all')
-  const [provider, setProvider] = useState<ProviderType | ''>('')
+  const [provider, setProvider] = useState('')
   const [pageIndex, setPageIndex] = useState(0)
   const [expanded, setExpanded] = useState<string>()
   const [settings, setSettings] = useState<StorageConnectionDTO | 'new'>()
@@ -102,9 +103,10 @@ export function StorageConnectionsPage({ navigate }: { navigate: Navigate }) {
             <input type="search" value={search} placeholder="Search connections" onChange={event => { setSearch(event.target.value); goToPage(0) }} />
           </label>
           <label><span className="sr-only">Filter by provider</span>
-            <select value={provider} onChange={event => { setProvider(event.target.value as ProviderType | ''); goToPage(0) }}>
+            <select value={provider} onChange={event => { setProvider(event.target.value); goToPage(0) }}>
               <option value="">All providers</option>
-              {providerTypes.map(item => <option key={item} value={item}>{providers[item]}</option>)}
+              {[...new Set((connections.data ?? []).map(connectorLabel))].sort().map(item =>
+                <option key={item} value={item}>{item}</option>)}
             </select>
           </label>
         </div>

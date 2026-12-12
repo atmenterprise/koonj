@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useCatalogLocations, useCatalogSnapshot, useStorageLocations, useStorageUsage, useTransferJobs } from '../../api/hooks/queries'
-import { dashboardSummary, isActiveJob, isObjectStorage, operationLabels } from '../../api/mappers'
+import { dashboardSummary, isActiveJob, isObjectStorage, operationLabels, connectorLabel } from '../../api/mappers'
 import { mcpService } from '../../api/services/mcpService'
 import type { TransferJobDTO } from '../../api/types'
 import { useAuth } from '../../auth/AuthProvider'
@@ -14,7 +14,6 @@ import { Card, EmptyState, PageHeader, StatStrip, StatusDot, linkHandler, toneSo
 import { Button, Icon, Progress, bytes, count, date, percent, relativeTime, time, type IconName } from '../../shared/ui/primitives'
 import { useCatalogFavorites } from '../catalog/catalogFavorites'
 import { summarizeUsage } from '../storage/storageUsage'
-import { providers } from '../storage/StorageConnectivity'
 import { QuickAccess } from './QuickAccess'
 
 const operationStyle = {
@@ -95,10 +94,10 @@ function StorageLocations({ navigate }: { navigate: Navigate }) {
         const href = '/explorer?' + new URLSearchParams({ endpoint: location.id })
         return <li key={location.id}>
           <a href={href} onClick={linkHandler(href, navigate)} className="flex items-center gap-3 px-5 py-2.5 transition-colors hover:bg-surface-muted">
-            <Icon name={isObjectStorage(location.providerType) ? 'cloud' : 'drive'} size={15} className="text-muted-foreground" />
+            <Icon name={isObjectStorage(location) ? 'cloud' : 'drive'} size={15} className="text-muted-foreground" />
             <span className="grid min-w-0 flex-1">
               <span className="truncate text-[13px] font-medium">{location.name}</span>
-              <span className="truncate text-xs text-muted-foreground">{providers[location.providerType]}</span>
+              <span className="truncate text-xs text-muted-foreground">{connectorLabel(location)}</span>
             </span>
             <span className="text-xs text-muted-foreground tabular-nums">{stored ? bytes(stored.sizeBytes) : '—'}</span>
             <Tooltip content={location.active ? 'Active' : 'Inactive'} side="top">

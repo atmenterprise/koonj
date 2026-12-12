@@ -3,8 +3,6 @@ package uk.appsthatmatter.koonj.server.storageauth;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import uk.appsthatmatter.koonj.server.dto.StorageCredentialInput;
 
 import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
@@ -24,9 +22,13 @@ import java.util.UUID;
 
 @Component
 public class StorageCredentialEncryption {
-    private static final int FORMAT = 1;
+    /** Version 1 envelopes hold S3 access keys and bind the legacy provider type and S3 settings. */
+    private static final int FORMAT_V1 = 1;
+    /** Version 2 envelopes hold the fields of any connector credential kind. */
+    private static final int FORMAT_V2 = 2;
     private static final int KEY_BYTES = 32;
     private static final String PURPOSE = "koonj-storage-credential-v1";
+    private static final String PURPOSE_V2 = "koonj-storage-credential-v2";
     private final ObjectMapper json;
     private final AwsKmsWrappingKeys kms;
     private final String provider;
@@ -52,7 +54,13 @@ public class StorageCredentialEncryption {
 
     public boolean enabled() { return !"disabled".equals(provider); }
 
-    public byte[] encrypt(CredentialTarget target, StorageCredentialInput credential) {
+    /** Encrypts the fields of {@code target.credentialKind()} into a version 2 envelope bound to {@code target}. */
+    public byte[] encrypt(CredentialTarget target, Map<String, String> fields) {
+        return encrypt(target, fields, FORMAT_V2);
+    }
+
+    /** Writes an envelope in {@code format}. Version 1 is only written by tests, to check upgrades still decrypt. */
+    byte[] encrypt(CredentialTarget target, Map<String, String> fields, int format) {
         requireEnabled();
         byte[] plaintext = null;
         byte[] dataKey = null;
@@ -63,7 +71,7 @@ public class StorageCredentialEncryption {
             String wrappingKey;
             byte[] wrappedKey;
             if ("aws-kms".equals(provider)) {
-                var generated = kms.generate(context(target, revision));
+                var generated = kms.generate(context(target, revision, format));
                 dataKey = generated.plaintext();
                 wrappedKey = generated.wrapped();
                 wrappingKey = generated.keyId();
@@ -73,10 +81,14 @@ public class StorageCredentialEncryption {
                 wrappingKey = "local:" + activeLocalKey;
                 wrappedKey = localWrap(Cipher.ENCRYPT_MODE, activeLocalKey, dataKey);
             }
-            plaintext = json.writeValueAsBytes(json.createObjectNode()
-                    .put("accessKeyId", credential.accessKeyId()).put("secretAccessKey", credential.secretAccessKey()));
-            byte[] ciphertext = payload(Cipher.ENCRYPT_MODE, target, revision, nonce, dataKey, plaintext);
-            return json.writeValueAsBytes(new Envelope(FORMAT, revision, wrappingKey, wrappedKey, nonce, ciphertext));
+            if (format == FORMAT_V2 && target.credentialKind() == null) {
+                throw new StorageCredentialException("Select a credential kind");
+            }
+            var values = json.createObjectNode();
+            new java.util.TreeMap<>(fields).forEach(values::put);
+            plaintext = json.writeValueAsBytes(values);
+            byte[] ciphertext = payload(Cipher.ENCRYPT_MODE, target, format, revision, nonce, dataKey, plaintext);
+            return json.writeValueAsBytes(new Envelope(format, revision, wrappingKey, wrappedKey, nonce, ciphertext));
         } catch (GeneralSecurityException | IOException failure) {
             throw new StorageCredentialException("Could not encrypt the storage credential");
         } finally {
@@ -91,7 +103,8 @@ public class StorageCredentialEncryption {
         byte[] dataKey = null;
         try {
             Envelope envelope = json.readValue(encoded, Envelope.class);
-            if (envelope == null || envelope.version() != FORMAT || envelope.revision() == null
+            if (envelope == null || (envelope.version() != FORMAT_V1 && envelope.version() != FORMAT_V2)
+                    || envelope.revision() == null
                     || envelope.keyId() == null || envelope.nonce() == null || envelope.nonce().length != 12
                     || envelope.wrappedKey() == null || envelope.ciphertext() == null) {
                 throw new StorageCredentialException("Stored storage credential has an invalid envelope");
@@ -99,11 +112,14 @@ public class StorageCredentialEncryption {
             String key = envelope.keyId();
             dataKey = key.startsWith("local:")
                     ? localWrap(Cipher.DECRYPT_MODE, key.substring("local:".length()), envelope.wrappedKey())
-                    : kms.unwrap(key, envelope.wrappedKey(), context(target, envelope.revision()));
-            plaintext = payload(Cipher.DECRYPT_MODE, target, envelope.revision(), envelope.nonce(), dataKey, envelope.ciphertext());
-            var fields = json.readTree(plaintext);
-            return new CredentialSnapshot(envelope.revision().toString(),
-                    AwsBasicCredentials.create(fields.path("accessKeyId").asText(), fields.path("secretAccessKey").asText()), null);
+                    : kms.unwrap(key, envelope.wrappedKey(), context(target, envelope.revision(), envelope.version()));
+            plaintext = payload(Cipher.DECRYPT_MODE, target, envelope.version(), envelope.revision(), envelope.nonce(),
+                    dataKey, envelope.ciphertext());
+            var values = new java.util.HashMap<String, String>();
+            json.readTree(plaintext).properties().forEach(field -> values.put(field.getKey(), field.getValue().asText()));
+            // Version 1 envelopes always hold S3 access keys.
+            String kind = envelope.version() == FORMAT_V1 ? SecretProvider.ACCESS_KEYS : target.credentialKind();
+            return new CredentialSnapshot(envelope.revision().toString(), kind, values, null);
         } catch (GeneralSecurityException | IOException | IllegalArgumentException failure) {
             throw new StorageCredentialException("Could not decrypt the storage credential for this connection");
         } finally {
@@ -112,23 +128,42 @@ public class StorageCredentialEncryption {
         }
     }
 
-    private byte[] payload(int operation, CredentialTarget target, UUID revision, byte[] nonce, byte[] key, byte[] data)
-            throws GeneralSecurityException, IOException {
+    private byte[] payload(int operation, CredentialTarget target, int format, UUID revision, byte[] nonce, byte[] key,
+                           byte[] data) throws GeneralSecurityException, IOException {
         if (key.length != KEY_BYTES) throw new GeneralSecurityException();
         var cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(operation, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, nonce));
-        cipher.updateAAD(binding(target, revision));
+        cipher.updateAAD(format == FORMAT_V1 ? legacyBinding(target, revision) : binding(target, revision));
         return cipher.doFinal(data);
     }
 
     private static byte[] binding(CredentialTarget target, UUID revision) throws IOException {
         var buffer = new ByteArrayOutputStream();
         try (var output = new DataOutputStream(buffer)) {
+            output.writeUTF(PURPOSE_V2);
+            output.writeUTF(target.project().toString());
+            output.writeUTF(target.connection().toString());
+            output.writeUTF(target.connectorId());
+            output.writeUTF(Objects.toString(target.preset(), ""));
+            output.writeUTF(target.location());
+            output.writeUTF(Objects.toString(target.endpoint(), ""));
+            output.writeUTF(target.optionsDigest());
+            output.writeUTF(target.credentialKind());
+            output.writeUTF(revision.toString());
+        }
+        return buffer.toByteArray();
+    }
+
+    /** The binding of version 1 envelopes, which only held S3 access keys. */
+    private static byte[] legacyBinding(CredentialTarget target, UUID revision) throws IOException {
+        if (target.legacyProvider() == null) throw new IOException("Version 1 credentials need a legacy provider");
+        var buffer = new ByteArrayOutputStream();
+        try (var output = new DataOutputStream(buffer)) {
             output.writeUTF(PURPOSE);
             output.writeUTF(target.project().toString());
             output.writeUTF(target.connection().toString());
-            output.writeUTF(target.provider().name());
-            output.writeUTF(target.bucket());
+            output.writeUTF(target.legacyProvider().name());
+            output.writeUTF(target.location());
             output.writeUTF(Objects.toString(target.endpoint(), ""));
             output.writeUTF(target.region());
             output.writeUTF(Objects.toString(target.prefix(), ""));
@@ -147,8 +182,8 @@ public class StorageCredentialEncryption {
         return cipher.doFinal(data);
     }
 
-    private static Map<String, String> context(CredentialTarget target, UUID revision) {
-        return Map.of("purpose", PURPOSE, "project", target.project().toString(),
+    private static Map<String, String> context(CredentialTarget target, UUID revision, int format) {
+        return Map.of("purpose", format == FORMAT_V1 ? PURPOSE : PURPOSE_V2, "project", target.project().toString(),
                 "connection", target.connection().toString(), "revision", revision.toString());
     }
 

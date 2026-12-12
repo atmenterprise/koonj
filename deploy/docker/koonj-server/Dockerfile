@@ -17,6 +17,8 @@ RUN addgroup -S koonj && adduser -S -G koonj -h /opt/koonj koonj
 
 # ── Runtime dependencies ────────────────────────────────────────────────────
 RUN apk add --no-cache curl tini
+# Verified connector bundles are cached and extracted here. Named volumes inherit this owner.
+RUN mkdir -p /var/cache/koonj-connectors && chown koonj:koonj /var/cache/koonj-connectors
 
 # ── Application layout ──────────────────────────────────────────────────────
 WORKDIR /opt/koonj

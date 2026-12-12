@@ -1,11 +1,11 @@
 package uk.appsthatmatter.koonj.server.service;
 
+import uk.appsthatmatter.koonj.server.connectorruntime.StorageConnectors;
 import uk.appsthatmatter.koonj.server.security.ProjectScope;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
-import software.amazon.awssdk.core.exception.SdkException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 import uk.appsthatmatter.koonj.server.connector.*;
@@ -27,14 +27,14 @@ import java.util.function.Predicate;
 @Service
 public class CatalogScanService {
     private final ConnectionService connections;
-    private final StorageConnectorFactory connectors;
+    private final StorageConnectors connectors;
     private final FileMetadataRepository files;
     private final JobService jobs;
     private final TransactionTemplate transaction;
     private final StorageConnectionRepository storage;
     private final TransferReservations reservations;
 
-    public CatalogScanService(ConnectionService connections, StorageConnectorFactory connectors,
+    public CatalogScanService(ConnectionService connections, StorageConnectors connectors,
                               FileMetadataRepository files, JobService jobs, TransactionTemplate transaction,
                               StorageConnectionRepository storage, TransferReservations reservations) {
         this.connections = connections;
@@ -89,7 +89,7 @@ public class CatalogScanService {
     void scan(TransferJob job) throws java.io.IOException {
         StorageConnection source = connections.active(job.getSourceConnectionId());
         reservations.verifyScan(job, source);
-        StorageConnector connector = connectors.resolve(source.getProviderType());
+        StorageConnector connector = connectors.resolve(source);
         List<ScannedFileInfo> discovered = connector.listFiles(source, "");
         jobs.checkpoint(job);
         jobs.totals(job, discovered.size(), discovered.stream().mapToLong(ScannedFileInfo::sizeBytes).sum());
@@ -102,7 +102,7 @@ public class CatalogScanService {
                 FileMetadata file = stale.remove(found.relativePath());
                 if (file == null) file = newEntry(source, found.relativePath());
                 if (file.getId() != null && found.entryType() == EntryType.SYMLINK
-                        && (LocalStorageConnector.ARCHIVE_REFERENCE + file.getId()).equals(found.symlinkTarget())
+                        && (StoragePaths.ARCHIVE_REFERENCE + file.getId()).equals(found.symlinkTarget())
                         && file.getTargetConnection() != null && file.getS3Key() != null) {
                     file.setEntryType(EntryType.SYMLINK);
                     file.setSymlinkTarget(found.symlinkTarget());
@@ -124,7 +124,7 @@ public class CatalogScanService {
                         file.setS3StorageClass(null);
                     }
                 }
-                if (connector.objectStorage()) {
+                if (connector.archiveTarget()) {
                     if (found.entryType() == EntryType.FILE) objects.add(found.relativePath());
                     file.setStorageState(StorageState.ARCHIVED);
                     file.setS3Key(found.relativePath());
@@ -143,7 +143,7 @@ public class CatalogScanService {
             }
             jobs.checkpoint(job);
             files.deleteAll(stale.values());
-            if (connector.objectStorage()) clearMissingArchiveCopies(source.getId(), key -> !objects.contains(key));
+            if (connector.archiveTarget()) clearMissingArchiveCopies(source.getId(), key -> !objects.contains(key));
         });
         jobs.scanned(job, discovered.size(), Math.toIntExact(discovered.stream().filter(item -> item.entryType() == EntryType.FILE).count()));
     }
@@ -203,8 +203,8 @@ public class CatalogScanService {
         StorageConnection source = connections.get(file.connectionId());
         if (!source.isActive()) return FileAttributes.EMPTY;
         try {
-            return connectors.resolve(source.getProviderType()).fileAttributes(source, file.relativePath());
-        } catch (IOException | SdkException failure) {
+            return connectors.resolve(source).fileAttributes(source, file.relativePath());
+        } catch (IOException failure) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "File attributes could not be read from storage", failure);
         }
     }

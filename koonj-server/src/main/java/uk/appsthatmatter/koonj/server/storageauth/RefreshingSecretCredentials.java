@@ -2,17 +2,22 @@ package uk.appsthatmatter.koonj.server.storageauth;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import software.amazon.awssdk.auth.credentials.AwsCredentials;
-import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
+import uk.appsthatmatter.storage.connector.api.credential.CredentialMaterial;
+import uk.appsthatmatter.storage.connector.api.credential.CredentialUnavailableException;
 
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Supplier;
 
-final class RefreshingSecretCredentials implements AwsCredentialsProvider {
+/**
+ * Secret values for one connection, cached for a short time and reloaded afterwards so rotations are picked up.
+ * Failures are cached for two seconds and surface to connectors as {@link CredentialUnavailableException}.
+ */
+final class RefreshingSecretCredentials implements CredentialMaterial.SecretSource {
     private static final Logger LOG = LoggerFactory.getLogger(RefreshingSecretCredentials.class);
     private final String backend;
     private final Supplier<CredentialSnapshot> load;
@@ -26,7 +31,7 @@ final class RefreshingSecretCredentials implements AwsCredentialsProvider {
     private Instant retryAt = Instant.MIN;
 
     RefreshingSecretCredentials(String backend, Supplier<CredentialSnapshot> load, UUID project,
-                                 UUID connection, Duration ttl, Clock clock) {
+                                UUID connection, Duration ttl, Clock clock) {
         this.backend = backend;
         this.load = load;
         this.project = project;
@@ -36,15 +41,23 @@ final class RefreshingSecretCredentials implements AwsCredentialsProvider {
     }
 
     @Override
-    public AwsCredentials resolveCredentials() {
+    public Map<String, String> current() {
+        try {
+            return snapshot().fields();
+        } catch (StorageCredentialException failure) {
+            throw new CredentialUnavailableException(failure.getMessage(), failure);
+        }
+    }
+
+    CredentialSnapshot snapshot() {
         Cached current = cached;
-        if (current != null && clock.instant().isBefore(current.refreshAt())) return current.snapshot().credentials();
+        if (current != null && clock.instant().isBefore(current.refreshAt())) return current.snapshot();
         return refresh();
     }
 
-    private synchronized AwsCredentials refresh() {
+    private synchronized CredentialSnapshot refresh() {
         Instant now = clock.instant();
-        if (cached != null && now.isBefore(cached.refreshAt())) return cached.snapshot().credentials();
+        if (cached != null && now.isBefore(cached.refreshAt())) return cached.snapshot();
         if (now.isBefore(retryAt)) throw lastFailure;
 
         try {
@@ -70,7 +83,7 @@ final class RefreshingSecretCredentials implements AwsCredentialsProvider {
             previousVersion = replacement.version();
             cached = new Cached(replacement, refreshAt);
             lastFailure = null;
-            return replacement.credentials();
+            return replacement;
         } catch (StorageCredentialException failure) {
             cached = null;
             lastFailure = failure;

@@ -7,7 +7,8 @@ import { accessToken } from '../auth/keycloak'
 vi.mock('../auth/keycloak', () => ({ accessToken: vi.fn() }))
 import { archiveMutationOptions, recallMutationOptions } from './hooks/mutations'
 import { jobHistoryKey, jobPollingInterval, queryKeys, transferJobsOptions } from './hooks/queries'
-import { catalogTablePage } from './mappers'
+import { catalogTablePage, connectorLabel, isObjectStorage } from './mappers'
+import { connectorService } from './services/connectorService'
 import { catalogService } from './services/catalogService'
 import { connectionService } from './services/connectionService'
 import { transferService } from './services/transferService'
@@ -146,5 +147,55 @@ describe('API authentication', () => {
     await expect(transferService.archiveFiles({
       sourceConnectionId: 'local-id', targetConnectionId: 's3-id', paths: ['docs/report.txt'],
     })).rejects.toMatchObject({ status: 403, message: 'Insufficient permissions for this action' })
+  })
+})
+
+describe('connectors API', () => {
+  const descriptor = {
+    id: 'gcs', version: '1.0.0', apiVersion: '1.1', displayName: 'Google Cloud Storage', icon: 'cloud',
+    presets: [{ id: 'default', displayName: 'Google Cloud Storage', icon: 'cloud', defaults: {} }],
+    capabilities: { kind: 'OBJECT', archiveSource: false, archiveTarget: true, stub: 'NONE', coldTiers: true, capacity: false, resumableWrites: true },
+    options: { properties: { projectId: { type: 'string', title: 'Project ID' } } },
+    credentialKinds: [{ id: 'service-account', displayName: 'Service account key', fields: { properties: {}, required: ['json'] } }],
+    identityModes: ['gcp-adc', 'anonymous'],
+  } as const
+
+  it('lists project connectors and enables one without a pinned version', async () => {
+    mock.onGet('/connectors', { params: { enabledOnly: true } }).reply(200, [{ id: 'gcs', version: '1.0.0', displayName: 'GCS',
+      builtIn: false, enabled: true, pinnedVersion: null, versions: ['1.0.0'], descriptor }])
+    mock.onPut('/connectors/gcs/enabled').reply(200, {})
+    expect((await connectorService.getProjectConnectors(true))[0].descriptor.capabilities.kind).toBe('OBJECT')
+    await connectorService.setEnabled('gcs', true)
+    expect(JSON.parse(mock.history.put[0].data)).toEqual({ enabled: true, pinnedVersion: null })
+  })
+
+  it('installs from the catalog, uploads bundles as multipart and removes one version', async () => {
+    mock.onPost('/admin/connectors').reply(200, { id: 'gcs', version: '1.0.0' })
+    mock.onDelete('/admin/connectors/gcs').reply(204)
+    await connectorService.install('gcs', '1.0.0')
+    expect(JSON.parse(mock.history.post[0].data)).toEqual({ id: 'gcs', version: '1.0.0' })
+    await connectorService.upload(new File([new Uint8Array([80, 75])], 'gcs.connector.zip', { type: 'application/zip' }))
+    expect(mock.history.post[1].data).toBeInstanceOf(FormData)
+    expect((mock.history.post[1].data as FormData).get('bundle')).toBeInstanceOf(File)
+    await connectorService.remove('gcs', '1.0.0')
+    expect(mock.history.delete[0].params).toEqual({ version: '1.0.0' })
+  })
+
+  it('reads the catalog with direct download URLs', async () => {
+    mock.onGet('/connectors/catalog').reply(200, { configured: true, error: null, generatedAt: '2026-12-11T00:00:00Z',
+      entries: [{ id: 'gcs', version: '1.0.0', apiVersion: '1.1', displayName: 'GCS', sha256: 'a'.repeat(64), sizeBytes: 1,
+        signerKeyId: 'release', compatible: true, installed: false, descriptor,
+        downloadUrl: 'https://github.com/o/r/releases/download/v1.0.0/gcs-1.0.0.connector.zip' }] })
+    const catalog = await connectorService.getCatalog()
+    expect(catalog.entries[0].downloadUrl).toMatch(/^https:\/\/github\.com\//)
+  })
+
+  it('takes storage kind and labels from the server, with a fallback for connectors that are not installed', () => {
+    expect(isObjectStorage({ connectorId: 'local', storageKind: 'OBJECT' })).toBe(true)
+    expect(isObjectStorage({ connectorId: 'custom-nas', storageKind: 'MOUNTED' })).toBe(false)
+    expect(isObjectStorage({ connectorId: 'smb', storageKind: null })).toBe(false)
+    expect(isObjectStorage({ connectorId: 'gcs', storageKind: null })).toBe(true)
+    expect(connectorLabel({ presetName: 'MinIO', connectorId: 's3' })).toBe('MinIO')
+    expect(connectorLabel({ presetName: null, connectorId: 'gcs' })).toBe('gcs')
   })
 })

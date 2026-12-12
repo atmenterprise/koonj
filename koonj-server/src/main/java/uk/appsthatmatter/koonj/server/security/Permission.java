@@ -13,7 +13,10 @@ public enum Permission {
     OBSERVABILITY_VIEW("View observability", "See server health, metrics, logs and trace links."),
     INTEGRATIONS_MANAGE("Manage integrations", "Configure APIs and MCP servers."),
     PROJECTS_MANAGE("Legacy project permission", "Retained for compatibility. Project membership controls access."),
-    PERMISSIONS_MANAGE("Manage role permissions", "Configure application-wide permissions for each role.");
+    PERMISSIONS_MANAGE("Manage role permissions", "Configure application-wide permissions for each role."),
+    CONNECTOR_INSTALL("Install storage connectors",
+            "Install, upgrade and remove connectors for the whole instance. Connectors run inside the server."),
+    CONNECTOR_ENABLE("Enable storage connectors", "Choose which installed connectors this project can use.");
 
     private final String label;
     private final String description;

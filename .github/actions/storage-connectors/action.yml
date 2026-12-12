@@ -1,0 +1,24 @@
+name: Install storage connectors
+description: >-
+  Builds the storage connector API, runtime and bundles that koonj-server depends on, and installs them into the
+  local Maven repository. Pin `ref` to a release tag once storage-connectors publishes releases.
+inputs:
+  ref:
+    description: Branch, tag or commit of storage-connectors to build.
+    default: main
+  token:
+    description: Token that can read the storage-connectors repository.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Check out storage-connectors
+      uses: actions/checkout@v4
+      with:
+        repository: atmenterprise/storage-connectors
+        ref: ${{ inputs.ref }}
+        token: ${{ inputs.token }}
+        path: .storage-connectors
+    - name: Install storage-connectors
+      shell: bash
+      run: mvn -B -ntp -f .storage-connectors/pom.xml install -DskipTests

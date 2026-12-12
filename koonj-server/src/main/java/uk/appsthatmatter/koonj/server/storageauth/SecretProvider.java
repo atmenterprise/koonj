@@ -1,13 +1,14 @@
 package uk.appsthatmatter.koonj.server.storageauth;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.AwsSessionCredentials;
-
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.Objects;
 
 interface SecretProvider {
+    /** The {@code s3} connector's credential kind, which AWS Secrets Manager references hold. */
+    String ACCESS_KEYS = "access-keys";
+
     VersionedSecret read(String path);
 
     record VersionedSecret(String version, JsonNode fields) {
@@ -25,18 +26,19 @@ interface SecretProvider {
             if (access == null || secret == null || (token == null) != (expiry == null)) {
                 throw new StorageCredentialException("The external credential is missing required fields");
             }
-            try {
-                if (token != null) {
-                    Instant expiresAt = Instant.parse(expiry);
-                    return new CredentialSnapshot(version, AwsSessionCredentials
-                            .builder().accessKeyId(access).secretAccessKey(secret).sessionToken(token)
-                            .expirationTime(expiresAt).build(), expiresAt);
+            var fields = new HashMap<String, String>();
+            fields.put("accessKeyId", access);
+            fields.put("secretAccessKey", secret);
+            Instant expiresAt = null;
+            if (token != null) {
+                try {
+                    expiresAt = Instant.parse(expiry);
+                } catch (RuntimeException invalid) {
+                    throw new StorageCredentialException("The external credential has invalid fields");
                 }
-                return new CredentialSnapshot(version,
-                        AwsBasicCredentials.create(access, secret), null);
-            } catch (RuntimeException invalid) {
-                throw new StorageCredentialException("The external credential has invalid fields");
+                fields.put("sessionToken", token);
             }
+            return new CredentialSnapshot(version, ACCESS_KEYS, fields, expiresAt);
         }
 
         private String text(String key) {

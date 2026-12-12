@@ -5,8 +5,8 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
-import uk.appsthatmatter.koonj.server.connector.LocalStorageConnector;
-import uk.appsthatmatter.koonj.server.connector.StorageConnectorFactory;
+import uk.appsthatmatter.koonj.server.connectorruntime.LegacyProviders;
+import uk.appsthatmatter.koonj.server.connectorruntime.StorageConnectors;
 import uk.appsthatmatter.koonj.server.connector.StoragePaths;
 import uk.appsthatmatter.koonj.server.entity.StorageConnection;
 import uk.appsthatmatter.koonj.server.entity.TransferJob;
@@ -26,7 +26,7 @@ import java.util.*;
 final class TransferReservations {
     private static final PageRequest ALIAS_PAGE = PageRequest.of(0, 1000);
     private final StorageConnectionRepository connections;
-    private final StorageConnectorFactory connectors;
+    private final StorageConnectors connectors;
     private final FileMetadataRepository files;
     private final TransferReservationRepository reservations;
     private final TransferTransactionLocks locks;
@@ -35,7 +35,7 @@ final class TransferReservations {
     private final String mountedDomain;
     private final Map<String, String> mountPools;
 
-    TransferReservations(StorageConnectionRepository connections, StorageConnectorFactory connectors,
+    TransferReservations(StorageConnectionRepository connections, StorageConnectors connectors,
                          FileMetadataRepository files, TransferReservationRepository reservations,
                          TransferTransactionLocks locks,
                          @Value("${koonj.transfer.case-insensitive-mounts:true}") boolean caseInsensitiveMounts,
@@ -178,15 +178,23 @@ final class TransferReservations {
     }
 
     private Location location(StorageConnection connection) {
-        var connector = connectors.resolve(connection.getProviderType());
-        if (connector.objectStorage()) {
-            String endpoint = endpoint(connection.getEndpointUrl(), connection.getRegion());
-            String namespace = "s3:" + endpoint + "/" + connection.getBasePathOrBucket();
-            return new Location(digest(aliases.getOrDefault(namespace, namespace)),
-                    java.util.Objects.requireNonNullElse(connection.getObjectPrefix(), ""), false, false);
-        }
         try {
-            String path = ((LocalStorageConnector) connector).storageRoot(connection).toString().replace('\\', '/');
+            var connector = connectors.resolve(connection);
+            if (LegacyProviders.S3.equals(connection.getConnectorId())) {
+                // The namespace S3 reservations used before connectors were installable, so jobs that were running
+                // during an upgrade keep excluding overlapping ones.
+                String endpoint = endpoint(connection.getEndpointUrl(), connection.option("region"));
+                String namespace = "s3:" + endpoint + "/" + connection.getBasePathOrBucket();
+                String prefix = connection.option("prefix");
+                return new Location(digest(aliases.getOrDefault(namespace, namespace)),
+                        prefix == null ? "" : StoragePaths.trimSlashes(prefix), false, false);
+            }
+            var location = connector.location(connection);
+            if (!location.mounted()) {
+                String namespace = location.namespace();
+                return new Location(digest(aliases.getOrDefault(namespace, namespace)), location.path(), false, false);
+            }
+            String path = location.path().replace('\\', '/');
             String identity = "mount:" + path;
             String prefix = aliases.keySet().stream().filter(key -> key.startsWith("mount:")
                             && (identity.equals(key) || identity.startsWith(key + "/")))

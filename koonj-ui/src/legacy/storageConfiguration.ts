@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react'
 import { connectionService } from '../api/services/connectionService'
-import type { ProviderType } from '../api/types'
 import { endpoints, type Endpoint, type S3Provider } from './sampleData'
 
 const key = 'koonj-storage-config-v1'
@@ -15,8 +14,9 @@ export function sameConnection(existing: Endpoint | undefined, draft: EndpointDr
     && JSON.stringify(existing.connection) === JSON.stringify(connection))
 }
 
-const providers: Record<S3Provider, ProviderType> = {
-  aws: 'AWS_S3', minio: 'MINIO', scality: 'SCALITY', compatible: 'CUSTOM_S3',
+const presets: Record<S3Provider, string> = { aws: 'aws', minio: 'minio', scality: 'scality', compatible: 'custom' }
+const mountedPresets: Record<Exclude<Endpoint['origin'], 'S3'>, [string, string]> = {
+  LOCAL: ['local', 'local'], NAS: ['local', 'nas'], SMB: ['smb', 'smb'],
 }
 
 export async function testStorageConnection(draft: EndpointDraft, signal: AbortSignal): Promise<Verification> {
@@ -26,9 +26,12 @@ export async function testStorageConnection(draft: EndpointDraft, signal: AbortS
     : objectStorage ? 'AWS_DEFAULT_CHAIN' : 'HOST_IDENTITY'
   const result = await connectionService.testDraft({
     name: draft.name, role: objectStorage ? 'BOTH' : 'SOURCE', authMode,
-    providerType: objectStorage ? providers[settings?.provider ?? 'aws'] : draft.origin as ProviderType,
+    ...(draft.origin === 'S3'
+      ? { connectorId: 's3', preset: presets[settings?.provider ?? 'aws'] }
+      : { connectorId: mountedPresets[draft.origin][0], preset: mountedPresets[draft.origin][1] }),
+    options: objectStorage && draft.region ? { region: draft.region } : undefined,
     basePathOrBucket: objectStorage ? draft.path.replace(/^s3:\/\//, '') : draft.path,
-    region: draft.region, endpointUrl: settings?.endpointUrl,
+    endpointUrl: settings?.endpointUrl,
     secretRef: settings?.credentialReference,
   }, signal)
   return { verified: result.healthy, message: result.message }

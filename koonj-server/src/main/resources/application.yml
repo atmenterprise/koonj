@@ -4,6 +4,13 @@ spring:
   threads:
     virtual:
       enabled: true
+  servlet:
+    multipart:
+      # Connector bundle uploads are the only multipart requests. 256MB matches the bundle verifier's limit.
+      max-file-size: 256MB
+      max-request-size: 257MB
+      # Spool larger uploads to disk rather than holding the raw request in memory.
+      file-size-threshold: 1MB
   mvc:
     async:
       request-timeout: ${KOONJ_REPORT_TIMEOUT:10m}
@@ -93,6 +100,22 @@ springdoc:
     path: /swagger-ui/start
 
 koonj:
+  connectors:
+    # Signed connector catalog (HTTPS). Leave empty for offline deployments, which install by upload only.
+    catalog-url: ${KOONJ_CONNECTOR_CATALOG_URL:}
+    # Ed25519 public keys trusted to sign catalogs and bundles: PEM text, or base64 keys separated by commas.
+    trusted-keys: ${KOONJ_CONNECTOR_TRUSTED_KEYS:}
+    # Development only: accept unsigned catalogs and bundles.
+    allow-unsigned: ${KOONJ_CONNECTOR_ALLOW_UNSIGNED:false}
+    # Whether administrators may upload .connector.zip bundles (they must still be signed by a trusted key).
+    allow-upload: ${KOONJ_CONNECTOR_ALLOW_UPLOAD:true}
+    # Local cache of verified bundles and their extracted libraries. The database stays the source of truth.
+    cache-dir: ${KOONJ_CONNECTOR_CACHE_DIR:${java.io.tmpdir}/koonj-connectors}
+    # Hosts that connectors and the catalog may reach: "host" or "*.domain", comma separated. Empty allows any.
+    host-allowlist: ${KOONJ_STORAGE_HOST_ALLOWLIST:}
+    # Let connections use this server's own Azure or Google Cloud identity. Keep false on shared deployments.
+    azure-allow-default-credential: ${KOONJ_AZURE_ALLOW_DEFAULT_CREDENTIAL:false}
+    gcp-allow-adc: ${KOONJ_GCP_ALLOW_ADC:false}
   storage:
     s3:
       # Connections per S3 connection configuration, shared by all transfers on this instance.

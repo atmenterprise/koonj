@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { ConnectorIcon, hasBrandMark } from '../../shared/ui/ConnectorIcon'
 import { useQueries } from '@tanstack/react-query'
 import { createColumnHelper, tableFeatures, useTable } from '@tanstack/react-table'
 import { DataTable } from '../../components/ui/data-table'
@@ -6,12 +7,12 @@ import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, Sele
 import type { StorageLocationStatusDTO } from '../../api/types'
 import { connectionStatusOptions, useStorageLocations, useStorageUsage, useTransferJobs } from '../../api/hooks/queries'
 import { usePermissions } from '../../auth/WorkspacePermissions'
-import { isActiveJob, isObjectStorage } from '../../api/mappers'
+import { isActiveJob, isObjectStorage, connectorLabel } from '../../api/mappers'
 import { cn } from '../../lib/utils'
 import { ApiPageState } from '../../shared/ui/ApiPageState'
 import { Card, CopyField, EmptyState, PageHeader, StatStrip, toneSoft } from '../../shared/ui/layout'
 import { Badge, Button, Icon, bytes, count, percent, storageName } from '../../shared/ui/primitives'
-import { ConnectionStatus, currentCapacity, providers, roles, type ConnectionProbe } from './StorageConnectivity'
+import { ConnectionStatus, currentCapacity, roles, type ConnectionProbe } from './StorageConnectivity'
 import { currency, monthlySavings, savingsRate, summarizeUsage, type LocationUsage } from './storageUsage'
 
 const noLocations: StorageLocationStatusDTO[] = []
@@ -28,9 +29,10 @@ function Bar({ value, label, tone = 'bg-track' }: { value: number; label: string
 }
 
 function LocationIcon({ connection }: { connection: StorageLocationStatusDTO }) {
-  const cloud = isObjectStorage(connection.providerType)
-  return <span className={cn('grid size-8 shrink-0 place-items-center rounded-lg ring-1', toneSoft[cloud ? 'blue' : 'neutral'])}>
-    <Icon name={cloud ? 'cloud' : 'drive'} size={15} /></span>
+  const cloud = isObjectStorage(connection)
+  return <span className={cn('grid size-8 shrink-0 place-items-center rounded-lg ring-1',
+    toneSoft[cloud && !hasBrandMark(connection.connectorId, connection.preset) ? 'blue' : 'neutral'])}>
+    <ConnectorIcon connectorId={connection.connectorId} preset={connection.preset} kind={cloud ? 'OBJECT' : 'MOUNTED'} /></span>
 }
 
 function Savings({ reclaimedBytes, description }: { reclaimedBytes: number; description: string }) {
@@ -100,7 +102,7 @@ function LocationOverview({ location, probe, onBack, canViewActivity }: {
   location: LocationUsage; probe?: ConnectionProbe; onBack: () => void; canViewActivity: boolean
 }) {
   const { connection, stored, reclaimed, classes } = location
-  const cloud = isObjectStorage(connection.providerType)
+  const cloud = isObjectStorage(connection)
   const capacity = currentCapacity(connection, probe)
   const classTotal = [...classes.values()].reduce((sum, item) => sum + item.sizeBytes, 0)
   return <>
@@ -109,7 +111,7 @@ function LocationOverview({ location, probe, onBack, canViewActivity }: {
         <LocationIcon connection={connection} />
         <div className="grid min-w-0 flex-1 gap-0.5">
           <h2 className="text-[15px] font-semibold tracking-tight">{connection.name}</h2>
-          <p className="text-[13px] text-muted-foreground">{providers[connection.providerType]} · {roles[connection.role]}</p>
+          <p className="text-[13px] text-muted-foreground">{connectorLabel(connection)} · {roles[connection.role]}</p>
         </div>
         <ConnectionStatus connection={connection} probe={probe} detailed />
         <Button size="sm" variant="quiet" icon="parent" onClick={onBack}>All locations</Button>
@@ -179,7 +181,7 @@ export default function StorageStatusPage() {
       <button type="button" className="group flex min-w-0 items-center gap-3 text-left" onClick={() => setLocationId(connection.id)}>
         <LocationIcon connection={connection} />
         <span className="grid min-w-0"><span className="truncate font-medium group-hover:underline group-hover:underline-offset-4">{connection.name}</span>
-          <span className="truncate text-xs font-normal text-muted-foreground">{providers[connection.providerType]}</span></span>
+          <span className="truncate text-xs font-normal text-muted-foreground">{connectorLabel(connection)}</span></span>
       </button> }),
     column.display({ id: 'role', header: 'Role', cell: ({ row: { original: connection } }) => <Badge>{roles[connection.role]}</Badge> }),
     column.display({ id: 'connectivity', header: 'Connectivity', cell: ({ row: { original: connection } }) =>
@@ -188,7 +190,7 @@ export default function StorageStatusPage() {
       const stored = summary?.locations.get(connection.id)?.stored
       return stored ? <div className="grid min-w-[140px] gap-1.5">
         <div className="flex items-baseline justify-between gap-2"><span className="tabular-nums">{bytes(stored.sizeBytes)}</span>
-          <span className="text-xs text-muted-foreground">{count(stored.fileCount)} {isObjectStorage(connection.providerType) ? 'objects' : 'files'}</span></div>
+          <span className="text-xs text-muted-foreground">{count(stored.fileCount)} {isObjectStorage(connection) ? 'objects' : 'files'}</span></div>
         <Bar value={percent(stored.sizeBytes, largest)} label={`${connection.name} share of the largest location`} />
       </div> : <span className="text-muted-foreground">—</span>
     } }),
@@ -196,7 +198,7 @@ export default function StorageStatusPage() {
       const probe = probeById.get(connection.id)
       const capacity = currentCapacity(connection, probe)
       if (!capacity) return <span className="text-muted-foreground">{connection.active && probe?.isFetching ? 'Checking…'
-        : isObjectStorage(connection.providerType) ? 'Not reported' : 'Unavailable'}</span>
+        : isObjectStorage(connection) ? 'Not reported' : 'Unavailable'}</span>
       const used = percent(capacity.usedBytes, capacity.totalBytes)
       return <div className="grid min-w-[140px] gap-1.5">
         <div className="flex items-baseline justify-between gap-2"><span className="tabular-nums">{bytes(capacity.availableBytes)} free</span>

@@ -10,7 +10,12 @@ import lombok.Setter;
 import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.UpdateTimestamp;
 
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
+
 import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.UUID;
 
 @Entity
@@ -35,7 +40,24 @@ public class StorageConnection {
 
     @Column(nullable = false)
     private String name;
-    @Enumerated(EnumType.STRING) @Column(nullable = false)
+    /** The installed connector that serves this connection, such as {@code local}, {@code s3} or {@code gcs}. */
+    @Column(length = 64)
+    private String connectorId;
+    /** One of the connector's presets, such as {@code minio} for {@code s3}, or {@code null}. */
+    @Column(length = 64)
+    private String preset;
+    /** Non-secret connector options, validated against the connector's schema. */
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(columnDefinition = "jsonb")
+    private Map<String, Object> options = new LinkedHashMap<>();
+    /** The connector identity mode, such as {@code gcp-adc}, when {@link #authMode} is {@code CONNECTOR_IDENTITY}. */
+    @Column(length = 64)
+    private String identityMode;
+    /**
+     * Legacy provider column, kept readable for migration and for version 1 credential envelopes, which bind its
+     * name. New connections that map onto a legacy provider still record it.
+     */
+    @Enumerated(EnumType.STRING)
     private ProviderType providerType;
     @Enumerated(EnumType.STRING) @Column(nullable = false)
     private StorageRole role;
@@ -43,21 +65,33 @@ public class StorageConnection {
     private String basePathOrBucket;
     @Column(columnDefinition = "text")
     private String endpointUrl;
+    /** Legacy S3 column; the {@code region} option replaces it. */
     private String region;
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private StorageAuthMode authMode;
     private String secretRef;
+    /** The connector credential kind held by {@link #credentialEnvelope}, such as {@code access-keys}. */
+    @Column(length = 64)
+    private String credentialKind;
     @JsonIgnore
     @Column(length = 16384)
     private byte[] credentialEnvelope;
     private String awsRoleArn;
     private String awsExternalId;
+    /** Legacy S3 column; the {@code prefix} option replaces it. */
     private String objectPrefix;
+    /** Legacy S3 column; the {@code pathStyle} option replaces it. */
     private boolean pathStyleAccessEnabled = true;
     private boolean active = true;
     @CreationTimestamp
     private Instant createdAt;
     @UpdateTimestamp
     private Instant updatedAt;
+
+    /** A string option, or {@code null}. */
+    public String option(String name) {
+        Object value = options == null ? null : options.get(name);
+        return value == null ? null : value.toString();
+    }
 }

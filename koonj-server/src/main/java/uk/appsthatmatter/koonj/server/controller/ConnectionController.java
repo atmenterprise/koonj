@@ -44,9 +44,15 @@ public class ConnectionController {
 
     @GetMapping("/auth-options")
     @PreAuthorize(PermissionRules.STORAGE_MANAGE)
-    public Map<String, Boolean> authOptions() {
+    public Map<String, Object> authOptions() {
+        // Server identities a connection may use. Each is off unless the deployment enables it.
+        var identities = new java.util.TreeMap<String, Boolean>();
+        for (String mode : java.util.List.of("azure-default-credential", "gcp-adc", "anonymous")) {
+            identities.put(mode, connections.allowsIdentity(mode));
+        }
         return Map.of("awsDefaultChainAllowed", connections.allowsAwsDefaultChain(),
-                "encryptedCredentialsAvailable", connections.encryptedCredentialsAvailable());
+                "encryptedCredentialsAvailable", connections.encryptedCredentialsAvailable(),
+                "identityModes", identities);
     }
 
     @GetMapping("/aws-external-id")

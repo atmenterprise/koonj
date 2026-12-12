@@ -1,34 +1,157 @@
+/** Legacy provider types. New connections are described by a connector id and preset instead. */
 export const providerTypes = ['LOCAL', 'SMB', 'NAS', 'AWS_S3', 'MINIO', 'RUSTFS', 'SCALITY', 'CUSTOM_S3'] as const
 export type ProviderType = typeof providerTypes[number]
 export const storageRoles = ['SOURCE', 'TARGET', 'BOTH'] as const
 export type StorageRole = typeof storageRoles[number]
-export type StorageAuthMode = 'HOST_IDENTITY' | 'AWS_DEFAULT_CHAIN' | 'AWS_ASSUME_ROLE' | 'SECRET_REF' | 'ENCRYPTED_CREDENTIALS' | 'MIGRATION_REQUIRED'
+export type StorageAuthMode = 'HOST_IDENTITY' | 'AWS_DEFAULT_CHAIN' | 'AWS_ASSUME_ROLE' | 'SECRET_REF'
+  | 'ENCRYPTED_CREDENTIALS' | 'CONNECTOR_IDENTITY' | 'MIGRATION_REQUIRED'
+export type StorageKind = 'MOUNTED' | 'OBJECT'
+export type OptionValue = string | number | boolean
 
+/** What the deployment allows for storage authentication. */
+export interface AuthOptions {
+  awsDefaultChainAllowed: boolean
+  encryptedCredentialsAvailable: boolean
+  /** Connector identity modes the server allows, such as gcp-adc. */
+  identityModes?: Record<string, boolean>
+}
+
+/** One field of a connector's option or credential schema, as JSON Schema. */
+export interface SchemaProperty {
+  type: 'string' | 'integer' | 'boolean'
+  title: string
+  description?: string
+  default?: OptionValue
+  enum?: string[]
+  pattern?: string
+  format?: string
+  minimum?: number
+  maximum?: number
+  maxLength?: number
+  writeOnly?: boolean
+}
+export interface ConfigSchemaDTO { properties: Record<string, SchemaProperty>; required?: string[] }
+export interface ConnectorPresetDTO { id: string; displayName: string; icon: string; defaults: Record<string, OptionValue> }
+export interface ConnectorCapabilitiesDTO {
+  kind: StorageKind
+  archiveSource: boolean
+  archiveTarget: boolean
+  stub: 'SYMLINK' | 'STUB_FILE' | 'NONE'
+  coldTiers: boolean
+  capacity: boolean
+  resumableWrites: boolean
+}
+export interface ConnectorDescriptorDTO {
+  id: string
+  version: string
+  apiVersion: string
+  displayName: string
+  icon: string
+  presets: ConnectorPresetDTO[]
+  capabilities: ConnectorCapabilitiesDTO
+  options: ConfigSchemaDTO
+  credentialKinds: { id: string; displayName: string; fields: ConfigSchemaDTO }[]
+  identityModes: string[]
+}
+
+/** A connector as a project sees it. */
+export interface ProjectConnectorDTO {
+  id: string
+  version: string
+  displayName: string
+  builtIn: boolean
+  enabled: boolean
+  pinnedVersion: string | null
+  versions: string[]
+  descriptor: ConnectorDescriptorDTO
+}
+
+export type ConnectorSource = 'BUILT_IN' | 'BOOTSTRAP' | 'CATALOG' | 'UPLOAD'
+export interface InstalledConnectorDTO {
+  id: string
+  version: string
+  apiVersion: string
+  displayName: string
+  source: ConnectorSource
+  sha256: string | null
+  sizeBytes: number
+  signerKeyId: string | null
+  installedBy: string | null
+  installedAt: string | null
+  builtIn: boolean
+  inUse: boolean
+  descriptor: ConnectorDescriptorDTO
+}
+export interface AvailableConnectorDTO {
+  id: string
+  version: string
+  apiVersion: string
+  displayName: string
+  sha256: string
+  sizeBytes: number
+  signerKeyId: string | null
+  compatible: boolean
+  /** True when this instance already has this exact version. */
+  installed: boolean
+  /** Absolute HTTPS location of the bundle, such as a GitHub release asset; browsers download it directly. */
+  downloadUrl: string | null
+  descriptor: ConnectorDescriptorDTO | null
+}
+
+/** The signed connector catalog, as every project user may browse it. */
+export interface ConnectorCatalogDTO {
+  configured: boolean
+  error: string | null
+  generatedAt: string | null
+  entries: AvailableConnectorDTO[]
+}
+export interface ConnectorOverviewDTO {
+  installed: InstalledConnectorDTO[]
+  catalog: AvailableConnectorDTO[]
+  catalogError: string | null
+  catalogConfigured: boolean
+  uploadAllowed: boolean
+  unsignedAllowed: boolean
+}
+
+/** Credentials of one of the connector's kinds. The access key fields remain for older callers. */
 export interface StorageCredentialInput {
-  accessKeyId: string
-  secretAccessKey: string
+  kind?: string
+  fields?: Record<string, string>
+  accessKeyId?: string
+  secretAccessKey?: string
 }
 
 export interface CreateConnectionRequest {
   name: string
-  providerType: ProviderType
+  connectorId: string
+  preset: string
   role: StorageRole
   basePathOrBucket: string
   endpointUrl?: string | null
-  region?: string | null
+  options?: Record<string, OptionValue>
   authMode?: Exclude<StorageAuthMode, 'MIGRATION_REQUIRED'>
+  identityMode?: string
   secretRef?: string
   credentials?: StorageCredentialInput
   awsRoleArn?: string
-  objectPrefix?: string
-  pathStyleAccessEnabled?: boolean
   active?: boolean
 }
 
-export interface ConnectionIdentity {
+/** Where a connection lives: its connector and preset, and how the connector presents it. */
+export interface ConnectorRef {
+  connectorId: string | null
+  preset: string | null
+  /** The preset's name, such as "MinIO". Falls back to the connector id when the connector is not installed. */
+  presetName: string | null
+  /** Null when the connector is not installed. */
+  storageKind: StorageKind | null
+  providerType: ProviderType | null
+}
+
+export interface ConnectionIdentity extends ConnectorRef {
   id: string
   name: string
-  providerType: ProviderType
   role: StorageRole
   active: boolean
 }
@@ -37,17 +160,21 @@ export interface CatalogLocationDTO extends ConnectionIdentity {
   bucket: string | null
 }
 
-export type StorageLocationStatusDTO = Pick<StorageConnectionDTO,
-  'id' | 'name' | 'providerType' | 'role' | 'basePathOrBucket' | 'endpointUrl' | 'region' | 'active'>
+export type StorageLocationStatusDTO = Pick<StorageConnectionDTO, keyof ConnectionIdentity
+  | 'basePathOrBucket' | 'endpointUrl' | 'region'>
 
 export interface StorageConnectionDTO extends ConnectionIdentity {
   basePathOrBucket: string
   endpointUrl: string | null
-  region: string | null
+  options: Record<string, OptionValue>
   authMode: StorageAuthMode
+  identityMode: string | null
+  credentialKind: string | null
   secretRef: string | null
   awsRoleArn: string | null
   awsExternalId: string | null
+  /** Legacy S3 fields, derived from options. */
+  region: string | null
   objectPrefix: string | null
   pathStyleAccessEnabled: boolean
   createdAt: string

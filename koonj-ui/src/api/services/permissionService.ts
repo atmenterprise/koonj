@@ -5,6 +5,7 @@ export type Permission =
   | 'CATALOG_VIEW' | 'CATALOG_OPERATE' | 'TRANSFER_RUN' | 'TRANSFER_PURGE'
   | 'ACTIVITY_VIEW' | 'ACTIVITY_CONTROL' | 'STORAGE_VIEW' | 'STORAGE_MANAGE'
   | 'POLICY_MANAGE' | 'OBSERVABILITY_VIEW' | 'INTEGRATIONS_MANAGE' | 'PROJECTS_MANAGE' | 'PERMISSIONS_MANAGE'
+  | 'CONNECTOR_INSTALL' | 'CONNECTOR_ENABLE'
 
 export interface PermissionDefinition { id: Permission; label: string; description: string }
 export interface RoleMapping { role: KoonjRole; editable: boolean; permissions: Permission[] }

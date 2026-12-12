@@ -1,3 +1,4 @@
+import { connectorLabel } from '../api/mappers'
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { useCatalogSnapshot, useCatalogLocations, useTransferJobs } from '../api/hooks/queries'
 import { jobLabels, operationLabels } from '../api/mappers'
@@ -56,8 +57,8 @@ function GlobalSearch({ pages, navigate, jobs }: { pages: SearchPage[]; navigate
     })) },
     ...(searching ? [
       { title: 'Storage endpoints', results: endpoints.filter(location => match(
-        [location.name, location.id, location.providerType, location.bucket, location.role].join(' ')))
-        .map(location => ({ title: location.name, detail: location.providerType, icon: 'server' as const,
+        [location.name, location.id, location.connectorId, location.presetName, location.bucket, location.role].join(' ')))
+        .map(location => ({ title: location.name, detail: connectorLabel(location), icon: 'server' as const,
           href: '/explorer?' + new URLSearchParams({ endpoint: location.id }) })) },
       { title: 'Folders', results: catalog.folders },
       { title: 'Files', results: catalog.files },
