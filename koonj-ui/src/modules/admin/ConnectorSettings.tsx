@@ -2,43 +2,33 @@ import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { queryKeys } from '../../api/hooks/queries'
 import { connectorService } from '../../api/services/connectorService'
-import type { AvailableConnectorDTO, ConnectorSource, InstalledConnectorDTO } from '../../api/types'
-import { useConnectorCatalog } from '../../api/hooks/queries'
-import { CatalogEmpty, ConnectorCatalogList, compareVersions } from './ConnectorCatalog'
+import type { AvailableConnectorDTO, InstalledConnectorDTO } from '../../api/types'
+import type { ActivityMessage } from '../../shared/notifications/activity'
+import { useActivityNotifications } from '../../shared/notifications/ActivityNotifications'
+import { ConnectorList, mergeConnectors } from './ConnectorCatalog'
 import { ApiPageState } from '../../shared/ui/ApiPageState'
 import { Dialog } from '../../shared/ui/feedback'
 import { Card } from '../../shared/ui/layout'
+import { ConnectorIcon } from '../../shared/ui/ConnectorIcon'
 import { Badge, Button, Icon, bytes, date } from '../../shared/ui/primitives'
 
 const overviewKey = ['admin', 'connectors'] as const
-const sources: Record<ConnectorSource, { label: string; tone: string }> = {
-  BUILT_IN: { label: 'Built in', tone: 'neutral' },
-  BOOTSTRAP: { label: 'Shipped with Koonj', tone: 'neutral' },
-  CATALOG: { label: 'Catalog', tone: 'blue' },
-  UPLOAD: { label: 'Uploaded', tone: 'yellow' },
-}
-
-const newer = (candidate: string, current: string) => compareVersions(candidate, current) > 0
-
-function capabilities(connector: InstalledConnectorDTO) {
-  const { kind, coldTiers, archiveSource, archiveTarget } = connector.descriptor.capabilities
-  return [kind === 'OBJECT' ? 'Object storage' : 'Mounted storage', archiveSource && 'archive source',
-    archiveTarget && 'archive target', coldTiers && 'cold tiers'].filter(Boolean).join(' · ')
-}
 
 /** Instance-wide connector installation. Connectors run inside Koonj Server, so only administrators manage them. */
 export function ConnectorSettings() {
   const client = useQueryClient()
   const upload = useRef<HTMLInputElement>(null)
   const [removing, setRemoving] = useState<InstalledConnectorDTO>()
-  const [done, setDone] = useState<string>()
+  const { run } = useActivityNotifications()
   const overview = useQuery({ queryKey: overviewKey, queryFn: ({ signal }) => connectorService.getOverview(signal),
     meta: { errorTitle: 'Could not load connectors' } })
+  // Each change reports its progress and result in Koonj's notification pop-up. A catalog install downloads the
+  // bundle first, so it can take a minute or two.
   const change = useMutation({
-    mutationFn: async (work: () => Promise<string>) => work(),
-    onSuccess: message => {
-      setDone(message)
-      setRemoving(undefined)
+    mutationFn: ({ started, failed, work }: { started: string; failed: string; work: () => Promise<ActivityMessage> }) =>
+      run({ started, failed, complete: (message: ActivityMessage) => message }, work),
+    onSuccess: () => setRemoving(undefined),
+    onSettled: () => {
       void client.invalidateQueries({ queryKey: overviewKey })
       void client.invalidateQueries({ queryKey: queryKeys.connectors })
     },
@@ -47,34 +37,51 @@ export function ConnectorSettings() {
   if (!overview.data) return <ApiPageState loadingLabel="Loading connectors" error={overview.error ?? undefined}
     retry={() => void overview.refetch()} retrying={overview.isFetching} />
   const { installed, catalog, catalogError, catalogConfigured, uploadAllowed, unsignedAllowed } = overview.data
-  const latest = new Map<string, AvailableConnectorDTO>()
-  for (const entry of catalog) {
-    const current = latest.get(entry.id)
-    if (entry.compatible && (!current || newer(entry.version, current.version))) latest.set(entry.id, entry)
-  }
-  const newestInstalled = new Map<string, string>()
-  for (const item of installed) {
-    const current = newestInstalled.get(item.id)
-    if (!current || newer(item.version, current)) newestInstalled.set(item.id, item.version)
+  const rows = mergeConnectors(installed, catalog)
+
+  function uploadBundle(file: File) {
+    change.mutate({ started: `Installing ${file.name}`, failed: `Could not install ${file.name}`, work: async () => {
+      const result = await connectorService.upload(file)
+      return { tone: 'success', title: `${result.displayName} ${result.version} installed`,
+        detail: 'Enable it in each project that needs it.' }
+    } })
   }
 
-  async function uploadBundle(file: File) {
-    change.mutate(async () => {
-      const result = await connectorService.upload(file)
-      return `Installed ${result.displayName} ${result.version}.`
+  function install(entry: AvailableConnectorDTO, upgrade: boolean) {
+    const name = `${entry.displayName || entry.id} ${entry.version}`
+    change.mutate({
+      started: upgrade ? `Upgrading to ${name}` : `Installing ${name}`,
+      failed: upgrade ? `Could not upgrade to ${name}` : `Could not install ${name}`,
+      work: async () => {
+        const result = upgrade ? await connectorService.upgrade(entry.id, entry.version)
+          : await connectorService.install(entry.id, entry.version)
+        return upgrade
+          ? { tone: 'success', title: `Upgraded to ${result.displayName} ${result.version}`,
+            detail: 'New jobs use it. Running jobs finish on the version they started with.' }
+          : { tone: 'success', title: `${result.displayName} ${result.version} installed`,
+            detail: 'Enable it in each project that needs it.' }
+      },
     })
   }
 
-  const status = <span role="status" className={change.error ? 'text-error' : done ? 'text-positive' : undefined}>
-    {change.isPending ? 'Working…' : change.error ? change.error.message : done
-      ?? 'Bundles are verified against the trusted signing keys before they are installed.'}</span>
+  function remove(item: InstalledConnectorDTO) {
+    const name = `${item.displayName} ${item.version}`
+    change.mutate({ started: `Removing ${name}`, failed: `Could not remove ${name}`, work: async () => {
+      await connectorService.remove(item.id, item.version)
+      return { tone: 'success', title: `${name} removed`, detail: 'Jobs already using it finish first.' }
+    } })
+  }
+
+  const status = <span>Bundles are verified against the trusted signing keys before they are installed.</span>
 
   return <>
     {unsignedAllowed && <Card tone="danger" title="Unsigned connectors are allowed"
       description="KOONJ_CONNECTOR_ALLOW_UNSIGNED is enabled. Use this only in development: any uploaded code would run inside Koonj Server." />}
 
-    <Card id="connectors-installed" title="Installed connectors" flush footer={status}
-      description="Projects enable installed connectors before they can create connections with them."
+    <Card id="connectors" title="Connectors" flush footer={status}
+      description={<>Installed connectors and everything the catalog publishes. Projects enable installed connectors before
+        they can create connections with them.{!catalogConfigured && <> Set <code className="text-xs">KOONJ_CONNECTOR_CATALOG_URL</code> to
+        install from a catalog; offline deployments upload signed bundles.</>}</>}
       actions={uploadAllowed && <>
         <input ref={upload} type="file" accept=".zip,application/zip" className="sr-only" aria-label="Connector bundle"
           onChange={event => {
@@ -84,62 +91,34 @@ export function ConnectorSettings() {
           }} />
         <Button size="sm" icon="upload" disabled={change.isPending} onClick={() => upload.current?.click()}>Upload bundle</Button>
       </>}>
-      <ul className="divide-y divide-divider">{installed.map(item => {
-        const upgrade = latest.get(item.id)
-        const canUpgrade = !item.builtIn && upgrade && item.version === newestInstalled.get(item.id)
-          && newer(upgrade.version, item.version)
-        return <li key={item.id + '@' + item.version} className="flex flex-wrap items-center gap-3 px-5 py-3">
-          <span className="grid size-8 place-items-center rounded-lg border border-border bg-surface-muted text-muted-foreground">
-            <Icon name={item.descriptor.capabilities.kind === 'OBJECT' ? 'cloud' : 'drive'} size={15} /></span>
-          <span className="grid min-w-0 flex-1">
-            <strong className="truncate text-[13px] font-medium">{item.displayName} <span className="font-normal text-muted-foreground">{item.version}</span></strong>
-            <span className="text-xs text-muted-foreground">{capabilities(item)}
-              {item.installedAt && ` · Installed ${date(item.installedAt)}`}
-              {item.signerKeyId && ` · Signed by ${item.signerKeyId}`}
-              {item.sizeBytes > 0 && ` · ${bytes(item.sizeBytes)}`}</span>
-          </span>
-          <Badge tone={sources[item.source].tone}>{sources[item.source].label}</Badge>
-          {item.inUse && <Badge tone="green" dot>In use</Badge>}
-          {canUpgrade && <Button size="sm" icon="download" disabled={change.isPending}
-            onClick={() => change.mutate(async () => {
-              const result = await connectorService.upgrade(item.id, upgrade.version)
-              return `Installed ${result.displayName} ${result.version}. Running jobs finish on ${item.version}.`
-            })}>Upgrade to {upgrade.version}</Button>}
-          {!item.builtIn && <Button size="sm" variant="quiet" disabled={change.isPending}
-            onClick={() => { change.reset(); setRemoving(item) }}>Remove</Button>}
-        </li>
-      })}</ul>
-    </Card>
-
-    <Card id="connectors-catalog" title="Connector catalog" flush
-      description={catalogConfigured ? 'Every signed bundle the catalog publishes. Downloads come straight from the release, such as GitHub.'
-        : <>Set <code className="text-xs">KOONJ_CONNECTOR_CATALOG_URL</code> to install connectors from a catalog. Offline deployments upload signed bundles instead.</>}>
-      {catalogError ? <p className="px-5 py-4 text-[13px] text-error" role="alert">Could not read the catalog: {catalogError}</p>
-        : <ConnectorCatalogList entries={catalog} empty={<CatalogEmpty configured={catalogConfigured} />} busy={change.isPending}
-          onInstall={entry => change.mutate(async () => {
-            const result = await connectorService.install(entry.id, entry.version)
-            return `Installed ${result.displayName} ${result.version}. Enable it in each project that needs it.`
-          })} />}
+      {catalogError && <p className="border-b border-divider px-5 py-3 text-[13px] text-error" role="alert">Could not read the catalog: {catalogError}</p>}
+      <ConnectorList rows={rows} busy={change.isPending}
+        onRemove={item => { change.reset(); setRemoving(item) }}
+        onInstall={install} />
     </Card>
 
     {removing && <Dialog title={`Remove ${removing.displayName} ${removing.version}`} onClose={() => { if (!change.isPending) setRemoving(undefined) }}>
       <div className="dialog-body grid gap-3 text-[13px]">
         <p>Koonj stops offering this version. Jobs already using it finish first.</p>
-        {removing.inUse && <p>Storage connections use this connector. Koonj refuses to remove its last version until they are deleted.</p>}
+        {removing.inUse && (overview.data.installed.some(item => item.builtIn && item.id === removing.id)
+          ? <p>Storage connections use this connector. Without a newer bundle they move to the built-in version {
+            overview.data.installed.find(item => item.builtIn && item.id === removing.id)?.version}.</p>
+          : <p>Storage connections use this connector. Koonj refuses to remove its last version until they are deleted.</p>)}
         {change.error && <p className="text-error" role="alert">{change.error.message}</p>}
       </div>
       <div className="dialog-footer">
         <Button disabled={change.isPending} onClick={() => setRemoving(undefined)}>Cancel</Button>
-        <Button variant="danger" disabled={change.isPending} onClick={() => change.mutate(async () => {
-          await connectorService.remove(removing.id, removing.version)
-          return `Removed ${removing.displayName} ${removing.version}.`
-        })}>{change.isPending ? 'Removing…' : 'Remove'}</Button>
+        <Button variant="danger" disabled={change.isPending} onClick={() => remove(removing)}>
+          {change.isPending ? 'Removing…' : 'Remove'}</Button>
       </div>
     </Dialog>}
   </>
 }
 
 /** Which installed connectors this project can use. */
+/** The public catalog site, where anyone can browse and download signed connector bundles. */
+const connectorCatalogSite = 'https://storage-connectors.appsthatmatter.uk'
+
 export function ProjectConnectorSettings({ canEnable }: { canEnable: boolean }) {
   const client = useQueryClient()
   const connectors = useQuery({ queryKey: [...queryKeys.connectors, { enabledOnly: false }],
@@ -149,13 +128,16 @@ export function ProjectConnectorSettings({ canEnable }: { canEnable: boolean }) 
     onSettled: () => client.invalidateQueries({ queryKey: queryKeys.connectors }),
   })
   return <Card id="project-connectors" title="Storage connectors" flush
-    description="Connectors this project can use for new storage connections. Built-in connectors are always available."
+    description={<>Connectors this project can use for new storage connections. Built-in connectors are always available.
+      Browse every published connector in the{' '}
+      <a className="inline-flex items-center gap-1 font-medium text-foreground underline underline-offset-2" href={connectorCatalogSite}
+        target="_blank" rel="noopener noreferrer">storage connector catalog<Icon name="external" size={12} /><span className="sr-only">(opens in a new tab)</span></a>.</>}
     footer={toggle.error ? <span className="text-error" role="alert">{toggle.error.message}</span> : undefined}>
     {!connectors.data ? <ApiPageState loadingLabel="Loading storage connectors" error={connectors.error ?? undefined}
       retry={() => void connectors.refetch()} retrying={connectors.isFetching} />
       : <ul className="divide-y divide-divider">{connectors.data.map(item => <li key={item.id} className="flex flex-wrap items-center gap-3 px-5 py-3">
         <span className="grid size-8 place-items-center rounded-lg border border-border bg-surface-muted text-muted-foreground">
-          <Icon name={item.descriptor.capabilities.kind === 'OBJECT' ? 'cloud' : 'drive'} size={15} /></span>
+          <ConnectorIcon connectorId={item.id} kind={item.descriptor.capabilities.kind} /></span>
         <span className="grid min-w-0 flex-1">
           <strong className="truncate text-[13px] font-medium">{item.displayName}</strong>
           <span className="text-xs text-muted-foreground">{item.descriptor.presets.map(preset => preset.displayName).join(', ')}
@@ -166,17 +148,5 @@ export function ProjectConnectorSettings({ canEnable }: { canEnable: boolean }) 
             disabled={!canEnable || toggle.isPending} onChange={event => toggle.mutate({ id: item.id, enabled: event.target.checked })} />
             Enabled</label>}
       </li>)}</ul>}
-  </Card>
-}
-
-/** The signed catalog for every project user, with direct downloads. Installing stays on the admin page. */
-export function ConnectorCatalogSettings() {
-  const catalog = useConnectorCatalog()
-  return <Card id="project-connector-catalog" title="Connector catalog" flush
-    description="Signed connector bundles published for Koonj. Download one to review it or to hand it to an administrator.">
-    {!catalog.data ? <ApiPageState loadingLabel="Loading the connector catalog" error={catalog.error ?? undefined}
-      retry={() => void catalog.refetch()} retrying={catalog.isFetching} />
-      : catalog.data.error ? <p className="px-5 py-4 text-[13px] text-error" role="alert">Could not read the catalog: {catalog.data.error}</p>
-      : <ConnectorCatalogList entries={catalog.data.entries} empty={<CatalogEmpty configured={catalog.data.configured} />} />}
   </Card>
 }

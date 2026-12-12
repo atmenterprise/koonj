@@ -1098,14 +1098,19 @@ The NFS preset refuses to start unless the path is an NFS mount, so a missing mo
    kinds.
 
 A connector cannot be removed while connections use it, or while a project is pinned to the version being removed.
+
+Built-in connectors, such as `local`, upgrade the same way: install a newer version from the catalog (**Upgrade** in
+**Administration → Connectors**) or upload one. Every project moves to it, since built-in connectors are always
+enabled. A bundle no newer than the built-in version is refused. Removing the newer bundles returns connections to
+the built-in version, so they can be removed while connections use them.
 Jobs holding the connector finish before its class loader is released.
 
 ### Browse and download connectors
 
-The [connector catalog page](https://atmenterprise.github.io/storage-connectors/) lists every signed bundle and
-version, with download links to the GitHub release that published it. Inside Koonj, once
-`KOONJ_CONNECTOR_CATALOG_URL` is set, every project member sees the same list under **Projects → Connector catalog**,
-and administrators see it under **Administration → Connectors** with **Install**. **Download** opens the bundle's
+The [storage connector catalog](https://storage-connectors.appsthatmatter.uk) lists every signed bundle and
+version, with download links to the GitHub release that published it. **Projects → Storage connectors** links to it.
+Inside Koonj, once `KOONJ_CONNECTOR_CATALOG_URL` is set, administrators see the same list under
+**Administration → Connectors** with **Install**. **Download** opens the bundle's
 GitHub release asset directly; Koonj does not relay the file.
 
 To use the published catalog, set:

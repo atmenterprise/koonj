@@ -19,6 +19,7 @@ import uk.appsthatmatter.koonj.server.repository.StorageConnectionRepository;
 import uk.appsthatmatter.koonj.server.security.ApiKeyService;
 import uk.appsthatmatter.koonj.server.security.JobActor;
 import uk.appsthatmatter.storage.connector.api.ConnectorApi;
+import uk.appsthatmatter.storage.connector.api.StorageException;
 import uk.appsthatmatter.storage.connector.bundle.BundleException;
 import uk.appsthatmatter.storage.connector.bundle.VerifiedBundle;
 import uk.appsthatmatter.storage.connector.bundle.catalog.Catalog;
@@ -260,7 +261,12 @@ public class ConnectorAdministration {
             throw new IllegalArgumentException(invalid.getMessage());
         }
         String id = verified.manifest().id();
-        if (registry.isBuiltIn(id)) throw new IllegalArgumentException("Connector " + id + " is built in");
+        var shipped = registry.builtIn().get(id);
+        // A built-in connector is upgraded by a newer bundle; the built-in version stays as the fallback.
+        if (shipped != null && ConnectorVersions.compare(verified.manifest().version(), shipped.descriptor().version()) <= 0) {
+            throw new IllegalArgumentException("Connector " + id + " " + shipped.descriptor().version()
+                    + " is built in. Install a newer version to upgrade it");
+        }
         String actor = Objects.requireNonNullElse(JobActor.subject(), "unknown");
         ConnectorInstallation stored = store(verified, bytes, source, actor);
         // Load it now, so a broken bundle is reported to the administrator rather than to the first job.
@@ -320,7 +326,8 @@ public class ConnectorAdministration {
         var removing = current.stream().filter(item -> version == null || item.getVersion().equals(version)).toList();
         if (removing.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Connector " + id + " is not installed");
         boolean lastVersion = removing.size() == current.size();
-        if (lastVersion && connections.existsByConnectorId(id)) {
+        // The built-in version of a built-in connector takes over its connections.
+        if (lastVersion && !registry.isBuiltIn(id) && connections.existsByConnectorId(id)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Storage connections still use connector " + id + ". Remove or retire them first");
         }
@@ -354,14 +361,30 @@ public class ConnectorAdministration {
         var settingsByConnector = new LinkedHashMap<String, uk.appsthatmatter.koonj.server.entity.ProjectConnector>();
         projectSettings.findByProjectId(project).forEach(setting -> settingsByConnector.put(setting.getConnectorId(), setting));
         var result = new ArrayList<ProjectView>();
-        registry.builtIn().values().forEach(provider -> {
-            var descriptor = provider.descriptor();
-            result.add(new ProjectView(descriptor.id(), descriptor.version(), descriptor.displayName(), true, true,
-                    null, List.of(descriptor.version()), tree(descriptor.toJson())));
-        });
         Map<String, List<ConnectorInstallation>> byId = new LinkedHashMap<>();
         installations.findByStatusOrderByConnectorIdAscInstalledAtDesc(ConnectorInstallation.Status.INSTALLED)
                 .forEach(item -> byId.computeIfAbsent(item.getConnectorId(), ignored -> new ArrayList<>()).add(item));
+        registry.builtIn().values().forEach(provider -> {
+            var descriptor = provider.descriptor();
+            // Installed bundles of a built-in connector are its upgrades: show the version the project uses.
+            var bundled = Objects.requireNonNullElse(byId.remove(descriptor.id()), List.<ConnectorInstallation>of());
+            var setting = settingsByConnector.get(descriptor.id());
+            String pinned = setting == null ? null : setting.getPinnedVersion();
+            ConnectorInstallation chosen;
+            try {
+                chosen = ConnectorRegistry.select(descriptor.id(), descriptor.version(), bundled, pinned);
+            } catch (StorageException pinnedVersionMissing) {
+                chosen = null;
+            }
+            var versions = new ArrayList<String>(List.of(descriptor.version()));
+            bundled.forEach(item -> versions.add(item.getVersion()));
+            versions.sort(ConnectorVersions::compare);
+            result.add(chosen == null
+                    ? new ProjectView(descriptor.id(), descriptor.version(), descriptor.displayName(), true, true,
+                            pinned, versions, tree(descriptor.toJson()))
+                    : new ProjectView(descriptor.id(), chosen.getVersion(), chosen.getDisplayName(), true, true,
+                            pinned, versions, tree(chosen.getDescriptorJson())));
+        });
         byId.forEach((id, versions) -> {
             var setting = settingsByConnector.get(id);
             boolean enabled = setting != null && setting.isEnabled();

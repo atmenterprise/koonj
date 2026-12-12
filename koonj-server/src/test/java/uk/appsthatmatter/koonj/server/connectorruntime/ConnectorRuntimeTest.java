@@ -14,6 +14,7 @@ import uk.appsthatmatter.storage.connector.bundle.signing.Hashes;
 
 import java.lang.reflect.Proxy;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -131,6 +132,25 @@ class ConnectorRuntimeTest {
         assertThat(nas.getCredentialKind()).isNull();
         assertThat(LegacyProviders.type("s3", "aws")).contains(ProviderType.AWS_S3);
         assertThat(LegacyProviders.type("gcs", "default")).isEmpty();
+    }
+
+    @Test
+    void newerBundlesUpgradeBuiltInConnectorsWhichRemainTheFallback() throws Exception {
+        var bundled = installation("local", "0.2.0", "a", ConnectorInstallation.Source.CATALOG);
+        var older = installation("local", "0.0.9", "b", ConnectorInstallation.Source.UPLOAD);
+        // Nothing installed, or nothing newer: the built-in version serves.
+        assertThat(ConnectorRegistry.select("local", "0.1.0", List.of(), null)).isNull();
+        assertThat(ConnectorRegistry.select("local", "0.1.0", List.of(older), null)).isNull();
+        // A newer bundle takes over, unless the project pins the built-in version.
+        assertThat(ConnectorRegistry.select("local", "0.1.0", List.of(older, bundled), null)).isSameAs(bundled);
+        assertThat(ConnectorRegistry.select("local", "0.1.0", List.of(bundled), "0.1.0")).isNull();
+        assertThat(ConnectorRegistry.select("local", "0.1.0", List.of(older, bundled), "0.0.9")).isSameAs(older);
+        assertThatThrownBy(() -> ConnectorRegistry.select("local", "0.1.0", List.of(bundled), "0.3.0"))
+                .hasMessageContaining("local 0.3.0 is not installed");
+        // Connectors that are not built in need an installed version.
+        assertThat(ConnectorRegistry.select("gcs", null, List.of(older, bundled), null)).isSameAs(bundled);
+        assertThatThrownBy(() -> ConnectorRegistry.select("gcs", null, List.of(), null))
+                .hasMessageContaining("gcs is not installed");
     }
 
     @Test

@@ -750,8 +750,38 @@
   .connection-details { display: grid; gap: 12px; padding: 6px 0; }
   .connection-details .live-metadata { grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); margin: 0; }
   .connection-details .row-actions { flex-wrap: wrap; }
-  .connection-form-section { min-width: 0; padding: 14px; border: 1px solid var(--border); border-radius: 10px; }
-  .connection-form-section legend { padding-inline: 6px; font-size: 13px; font-weight: 600; }
+  .connection-dialog { width: min(680px, calc(100% - 28px)); }
+  .connection-dialog .dialog-body { gap: 18px; }
+  /* Sections read as headed groups separated by hairlines, rather than boxes inside a box. */
+  .connection-form-section { min-width: 0; margin: 0; padding: 16px 0 0; border: 0; border-top: 1px solid var(--border); }
+  .connection-form-section legend { float: left; width: 100%; margin-bottom: 12px; padding: 0; font-size: 13px; font-weight: 600; }
+  .connection-form-section legend + * { clear: both; }
+  .connection-form > fieldset:first-of-type { padding-top: 4px; border-top: 0; }
+  .connection-role-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .dialog-body .connection-role-option { position: relative; display: flex; gap: 8px; padding: 10px 12px; border: 1px solid var(--border);
+    border-radius: 10px; background: var(--surface); font-weight: 400; cursor: pointer; transition: border-color .15s, background .15s; }
+  .connection-role-option:hover { background: var(--subtle); }
+  .connection-role-option:has(input:checked) { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
+  .connection-role-option:has(input:focus-visible) { outline: 2px solid var(--ring); outline-offset: 2px; }
+  .connection-role-option input { margin-top: 2px; accent-color: var(--ink); }
+  .connection-role-option span { display: grid; gap: 2px; min-width: 0; }
+  .connection-role-option strong { font-size: 13px; font-weight: 500; }
+  .connection-role-option small { color: var(--muted); font-size: 12px; line-height: 1.35; }
+  .connection-form-advanced { border-top: 1px solid var(--border); padding-top: 14px; }
+  .connection-form-advanced > summary { display: flex; align-items: center; gap: 8px; width: fit-content; font-size: 13px; font-weight: 600;
+    cursor: pointer; list-style: none; }
+  .connection-form-advanced > summary::-webkit-details-marker { display: none; }
+  .connection-form-advanced > summary::before { content: ''; width: 6px; height: 6px; border-right: 1.5px solid currentColor;
+    border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform .15s; }
+  .connection-form-advanced[open] > summary::before { transform: rotate(45deg); }
+  .connection-form-advanced > fieldset { min-width: 0; margin: 14px 0 0; padding: 0; border: 0; }
+  .connection-form-advanced .check-label { flex-wrap: wrap; }
+  .connection-form-advanced .check-label small { flex-basis: 100%; padding-left: 24px; color: var(--muted); }
+  .connection-outcome { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border: 1px solid; border-radius: 10px;
+    font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+  .connection-outcome svg { flex-shrink: 0; margin-top: 2px; }
+  .connection-outcome-ok { border-color: var(--tone-green-border); background: var(--tone-green-bg); color: var(--tone-green-fg); }
+  .connection-outcome-error { border-color: var(--tone-red-border); background: var(--tone-red-bg); color: var(--tone-red-fg); }
   .connection-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
   .connection-form-wide { grid-column: 1 / -1; }
   .connection-form-note, .connection-feedback { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
@@ -899,6 +929,7 @@
   }
   @media (max-width: 490px) {
     .connection-form-grid { grid-template-columns: minmax(0, 1fr); }
+    .connection-role-options { grid-template-columns: minmax(0, 1fr); }
     .connection-directory-filters { width: 100%; }
     .connection-search input { width: 100%; }
   }

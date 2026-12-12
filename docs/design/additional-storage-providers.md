@@ -118,7 +118,7 @@ public interface Connector extends AutoCloseable {
 
 ### What stays in the core
 
-- `local` (LOCAL, NAS and NFS paths) is built in. It has no third-party dependencies, archive needs a mounted source, and FUSE and Samba rely on it. It's the same artifact as `connectors/local`, added as a dependency, not a fork.
+- `local` (LOCAL, NAS and NFS paths) is built in. It has no third-party dependencies, archive needs a mounted source, and FUSE and Samba rely on it. It's the same artifact as `connectors/local`, added as a dependency, not a fork. A newer `local` bundle from the catalog or an upload upgrades it; the built-in version remains the fallback.
 - The core keeps encryption, `aws-sm:` secret references, the AWS external ID logic for assume-role, project scoping, permissions, transfer orchestration, checksums, reservations, locks and recovery. Connectors only move bytes and list files.
 
 ## Connector runtime in Koonj
@@ -184,7 +184,7 @@ Class loaders sometimes can't be fully released, for example because of leaked t
   - Install, upgrade and remove actions, with confirmation dialogs that warn that installing runs third-party code.
   - Build it from the shared `DataTable`, `Badge`, `Button`, `Dialog` and `ApiPageState` components.
 - **Project settings → Connectors:** a list of installed connectors with enable toggles. If the user has the permission, also "install from catalog".
-- **Connector catalog view:** every user who can see the project sees every bundle the signed catalog lists, every version, with its size, SHA-256, signer and capabilities. **Download** links go straight to the bundle's release asset on GitHub (see [Distribution](#distribution-releases-and-the-public-catalog)); Koonj never proxies the file. Administrators also get **Install** on the same list.
+- **Connector catalog view:** administrators see every bundle the signed catalog lists, every version, with its size, SHA-256, signer and capabilities. Project members follow the link under **Projects → Storage connectors** to the public catalog site, <https://storage-connectors.appsthatmatter.uk>. **Download** links go straight to the bundle's release asset on GitHub (see [Distribution](#distribution-releases-and-the-public-catalog)); Koonj never proxies the file. Administrators also get **Install** on the same list.
 - **Storage connection form** (`ConnectionSettings.tsx`):
   - The provider picker lists only the project's enabled connectors and their presets.
   - Option and credential fields are rendered from the descriptor's JSON Schema with the existing form primitives, so a new connector needs no new UI code.

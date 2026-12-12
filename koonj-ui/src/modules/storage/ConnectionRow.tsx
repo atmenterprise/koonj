@@ -4,6 +4,7 @@ import { usePermissions } from '../../auth/WorkspacePermissions'
 import type { StorageConnectionDTO } from '../../api/types'
 import type { Navigate } from '../../shared/ui/feedback'
 import { Button, Icon } from '../../shared/ui/primitives'
+import { ConnectorIcon, hasBrandMark } from '../../shared/ui/ConnectorIcon'
 import { authModes, identityModes } from './storageAuthentication'
 
 /** Labels for common connector options. Others show their name. */
@@ -16,7 +17,8 @@ export const connectionDetailsId = (connection: StorageConnectionDTO) => 'connec
 export function ConnectionName({ connection }: { connection: StorageConnectionDTO }) {
   const cloud = isObjectStorage(connection)
   return <div className="connection-row-name">
-    <span className={`icon-tile ${cloud ? 'blue' : 'neutral'}`}><Icon name={cloud ? 'cloud' : 'drive'} size={16} /></span>
+    <span className={`icon-tile ${cloud && !hasBrandMark(connection.connectorId, connection.preset) ? 'blue' : 'neutral'}`}>
+      <ConnectorIcon connectorId={connection.connectorId} preset={connection.preset} kind={cloud ? 'OBJECT' : 'MOUNTED'} size={16} /></span>
     <div><strong>{connection.name}</strong><small>{connectorLabel(connection)}</small></div>
   </div>
 }

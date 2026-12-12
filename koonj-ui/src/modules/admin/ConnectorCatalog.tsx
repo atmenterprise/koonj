@@ -1,8 +1,7 @@
-import type { ReactNode } from 'react'
-import type { AvailableConnectorDTO } from '../../api/types'
-import { EmptyState } from '../../shared/ui/layout'
-import { Badge, Button, Icon, buttonVariants, bytes } from '../../shared/ui/primitives'
+import type { AvailableConnectorDTO, ConnectorDescriptorDTO, ConnectorSource, InstalledConnectorDTO } from '../../api/types'
+import { Badge, Button, Icon, buttonVariants, bytes, date } from '../../shared/ui/primitives'
 import { cn } from '../../lib/utils'
+import { ConnectorIcon } from '../../shared/ui/ConnectorIcon'
 
 /** Semantic-version order: numbers compared numerically, a pre-release before its release, build metadata ignored. */
 export function compareVersions(a: string, b: string) {
@@ -31,25 +30,44 @@ export function compareVersions(a: string, b: string) {
   return 0
 }
 
-export interface CatalogGroup {
+/** One connector on the administration page: what this instance has, and what the catalog offers. */
+export interface ConnectorRow {
   id: string
   displayName: string
-  latest: AvailableConnectorDTO
-  versions: AvailableConnectorDTO[]
+  descriptor: ConnectorDescriptorDTO | null
+  /** Installed versions, built-in first, then newest first. Empty when the connector is only in the catalog. */
+  installed: InstalledConnectorDTO[]
+  /** Catalog versions, newest first. */
+  available: AvailableConnectorDTO[]
+  /** The newest compatible catalog version: newer than every installed version, or any when nothing is installed. */
+  offer?: AvailableConnectorDTO
 }
 
-/** Catalog entries grouped per connector, newest version first; connectors by display name. */
-export function groupCatalog(entries: AvailableConnectorDTO[]): CatalogGroup[] {
-  const groups = new Map<string, AvailableConnectorDTO[]>()
-  for (const entry of entries) groups.set(entry.id, [...groups.get(entry.id) ?? [], entry])
-  return [...groups.entries()].map(([id, versions]) => {
-    const sorted = [...versions].sort((a, b) => compareVersions(b.version, a.version))
-    return { id, displayName: sorted[0].displayName || id, latest: sorted[0], versions: sorted }
-  }).sort((a, b) => a.displayName.localeCompare(b.displayName))
+/** Installed connectors and catalog connectors as one list: installed ones first, then by name. */
+export function mergeConnectors(installed: InstalledConnectorDTO[], catalog: AvailableConnectorDTO[]): ConnectorRow[] {
+  const rows = new Map<string, ConnectorRow>()
+  const row = (id: string, displayName: string) => rows.get(id) ?? rows.set(id,
+    { id, displayName: displayName || id, descriptor: null, installed: [], available: [] }).get(id)!
+  for (const item of installed) {
+    const current = row(item.id, item.displayName)
+    current.installed.push(item)
+    current.descriptor ??= item.descriptor
+  }
+  for (const entry of catalog) row(entry.id, entry.displayName).available.push(entry)
+  for (const current of rows.values()) {
+    current.installed.sort((a, b) => Number(b.builtIn) - Number(a.builtIn) || compareVersions(b.version, a.version))
+    current.available.sort((a, b) => compareVersions(b.version, a.version))
+    current.descriptor ??= current.available.find(entry => entry.descriptor)?.descriptor ?? null
+    const newest = current.installed.map(item => item.version).sort(compareVersions).at(-1)
+    current.offer = current.available.find(entry => entry.compatible && !entry.installed
+      && (!newest || compareVersions(entry.version, newest) > 0))
+  }
+  return [...rows.values()].sort((a, b) => Number(!a.installed.length) - Number(!b.installed.length)
+    || a.displayName.localeCompare(b.displayName))
 }
 
 /** Only HTTPS locations are offered as links; the server already refuses anything else. */
-function safeUrl(url: string | null) {
+export function safeUrl(url: string | null) {
   if (!url) return null
   try {
     return new URL(url).protocol === 'https:' ? url : null
@@ -58,57 +76,91 @@ function safeUrl(url: string | null) {
   }
 }
 
-function summary(entry: AvailableConnectorDTO) {
-  const capabilities = entry.descriptor?.capabilities
-  const presets = entry.descriptor?.presets.map(preset => preset.displayName) ?? []
-  return [capabilities && (capabilities.kind === 'OBJECT' ? 'Object storage' : 'Mounted storage'),
-    capabilities?.archiveSource && 'archive source', capabilities?.archiveTarget && 'archive target',
-    capabilities?.coldTiers && 'cold tiers', presets.length > 1 && presets.join(', ')].filter(Boolean).join(' · ')
+const sources: Record<ConnectorSource, { label: string; tone: 'neutral' | 'blue' | 'yellow' }> = {
+  BUILT_IN: { label: 'Built in', tone: 'neutral' },
+  BOOTSTRAP: { label: 'Shipped with Koonj', tone: 'neutral' },
+  CATALOG: { label: 'Catalog', tone: 'blue' },
+  UPLOAD: { label: 'Uploaded', tone: 'yellow' },
+}
+
+function summary(descriptor: ConnectorDescriptorDTO | null) {
+  if (!descriptor) return ''
+  const { kind, archiveSource, archiveTarget, coldTiers } = descriptor.capabilities
+  return [kind === 'OBJECT' ? 'Object storage' : 'Mounted storage', archiveSource && 'archive source',
+    archiveTarget && 'archive target', coldTiers && 'cold tiers',
+    descriptor.presets.length > 1 && descriptor.presets.map(preset => preset.displayName).join(', ')]
+    .filter(Boolean).join(' · ')
+}
+
+function DownloadLink({ entry, name }: { entry: AvailableConnectorDTO; name: string }) {
+  const url = safeUrl(entry.downloadUrl)
+  return url ? <a className={cn(buttonVariants({ size: 'sm', variant: 'quiet' }))} href={url} target="_blank" rel="noopener noreferrer"
+    aria-label={`Download ${name} ${entry.version}`}><Icon name="download" size={14} />Download</a> : null
 }
 
 /**
- * Every bundle in the signed catalog. Download links go straight to the bundle's published location, such as a
- * GitHub release asset; Koonj does not relay the file. With {@code onInstall}, versions this instance does not have
- * can be installed.
+ * Every connector: installed ones with their versions, Upgrade and Remove; the rest with Install and Download.
+ * Downloads go straight to the bundle's published location, such as a GitHub release asset.
  */
-export function ConnectorCatalogList({ entries, empty, onInstall, busy }: {
-  entries: AvailableConnectorDTO[]
-  empty: ReactNode
-  onInstall?: (entry: AvailableConnectorDTO) => void
+export function ConnectorList({ rows, busy, onInstall, onRemove }: {
+  rows: ConnectorRow[]
   busy?: boolean
+  onInstall: (entry: AvailableConnectorDTO, upgrade: boolean) => void
+  onRemove: (item: InstalledConnectorDTO) => void
 }) {
-  const groups = groupCatalog(entries)
-  if (!groups.length) return <>{empty}</>
-  return <ul className="divide-y divide-divider">{groups.map(group => <li key={group.id} className="grid gap-2 px-5 py-3">
-    <div className="flex items-center gap-3">
-      <span className="grid size-8 place-items-center rounded-lg border border-border bg-surface-muted text-muted-foreground">
-        <Icon name={group.latest.descriptor?.capabilities.kind === 'OBJECT' ? 'cloud' : 'drive'} size={15} /></span>
-      <span className="grid min-w-0 flex-1">
-        <strong className="truncate text-[13px] font-medium">{group.displayName} <code className="font-normal text-muted-foreground">{group.id}</code></strong>
-        <span className="text-xs text-muted-foreground">{summary(group.latest)}</span>
-      </span>
-    </div>
-    <ul className="grid gap-1 pl-11" aria-label={`${group.displayName} versions`}>{group.versions.map((entry, index) => {
-      const url = safeUrl(entry.downloadUrl)
-      return <li key={entry.version} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-        <span className="min-w-24 font-medium text-foreground">{entry.version}</span>
-        {index === 0 && <Badge tone="blue">Latest</Badge>}
-        {entry.installed && <Badge tone="green" dot>Installed</Badge>}
-        {!entry.compatible && <Badge tone="yellow">Needs a newer Koonj</Badge>}
-        <span className="text-muted-foreground">{bytes(entry.sizeBytes)}</span>
-        <span className="text-muted-foreground">{entry.signerKeyId ? `Signed by ${entry.signerKeyId}` : 'Unsigned'}</span>
-        <code className="text-muted-foreground" title={`SHA-256 ${entry.sha256}`}>{entry.sha256.slice(0, 12)}…</code>
-        <span className="ml-auto flex gap-2">
-          {url && <a className={cn(buttonVariants({ size: 'sm' }))} href={url} target="_blank" rel="noopener noreferrer"
-            aria-label={`Download ${group.displayName} ${entry.version}`}><Icon name="download" size={14} />Download</a>}
-          {onInstall && !entry.installed && entry.compatible && <Button size="sm" icon="plus" disabled={busy}
-            onClick={() => onInstall(entry)}>Install</Button>}
+  return <ul className="divide-y divide-divider">{rows.map(row => {
+    const isInstalled = row.installed.length > 0
+    const latest = row.available[0]
+    const others = row.available.filter(entry => entry !== row.offer && !entry.installed)
+    return <li key={row.id} className="grid gap-2 px-5 py-3">
+      <div className="flex flex-wrap items-center gap-3">
+        <span className="grid size-8 place-items-center rounded-lg border border-border bg-surface-muted text-muted-foreground">
+          <ConnectorIcon connectorId={row.id} kind={row.descriptor?.capabilities.kind} /></span>
+        <span className="grid min-w-0 flex-1">
+          <strong className="truncate text-[13px] font-medium">{row.displayName} <code className="font-normal text-muted-foreground">{row.id}</code></strong>
+          <span className="text-xs text-muted-foreground">{summary(row.descriptor)}</span>
         </span>
-      </li>
-    })}</ul>
-  </li>)}</ul>
-}
+        {isInstalled ? <>
+          {row.installed.some(item => item.inUse) && <Badge tone="green" dot>In use</Badge>}
+          {row.offer && <Button size="sm" icon="download" disabled={busy}
+            onClick={() => onInstall(row.offer!, true)}>Upgrade to {row.offer.version}</Button>}
+        </> : <>
+          <Badge>Not installed</Badge>
+          {latest && !latest.compatible && !row.offer && <Badge tone="yellow">Needs a newer Koonj</Badge>}
+          {row.offer && <>
+            <DownloadLink entry={row.offer} name={row.displayName} />
+            <Button size="sm" icon="plus" disabled={busy} onClick={() => onInstall(row.offer!, false)}>Install {row.offer.version}</Button>
+          </>}
+        </>}
+      </div>
 
-export function CatalogEmpty({ configured }: { configured: boolean }) {
-  return <EmptyState icon="layers" className="py-6" title={configured ? 'The catalog lists no connectors' : 'No catalog configured'} />
+      {isInstalled && <ul className="grid gap-1 pl-11" aria-label={`${row.displayName} installed versions`}>{row.installed.map(item =>
+        <li key={item.version + item.source} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+          <span className="min-w-24 font-medium text-foreground">{item.version}</span>
+          <Badge tone={sources[item.source].tone}>{sources[item.source].label}</Badge>
+          {item.installedAt && <span className="text-muted-foreground">Installed {date(item.installedAt)}</span>}
+          {item.signerKeyId && <span className="text-muted-foreground">Signed by {item.signerKeyId}</span>}
+          {item.sizeBytes > 0 && <span className="text-muted-foreground">{bytes(item.sizeBytes)}</span>}
+          {!item.builtIn && <Button size="sm" variant="quiet" className="ml-auto" disabled={busy}
+            onClick={() => onRemove(item)}>Remove</Button>}
+        </li>)}</ul>}
+
+      {others.length > 0 && <details className="pl-11 text-xs">
+        <summary className="cursor-pointer text-muted-foreground hover:text-foreground">
+          Other catalog versions ({others.length})</summary>
+        <ul className="mt-1 grid gap-1" aria-label={`${row.displayName} catalog versions`}>{others.map(entry =>
+          <li key={entry.version} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="min-w-24 font-medium text-foreground">{entry.version}</span>
+            {!entry.compatible && <Badge tone="yellow">Needs a newer Koonj</Badge>}
+            <span className="text-muted-foreground">{bytes(entry.sizeBytes)}</span>
+            <span className="text-muted-foreground">{entry.signerKeyId ? `Signed by ${entry.signerKeyId}` : 'Unsigned'}</span>
+            <code className="text-muted-foreground" title={`SHA-256 ${entry.sha256}`}>{entry.sha256.slice(0, 12)}…</code>
+            <span className="ml-auto flex gap-2">
+              <DownloadLink entry={entry} name={row.displayName} />
+              {entry.compatible && <Button size="sm" icon="plus" disabled={busy} onClick={() => onInstall(entry, isInstalled)}>Install</Button>}
+            </span>
+          </li>)}</ul>
+      </details>}
+    </li>
+  })}</ul>
 }

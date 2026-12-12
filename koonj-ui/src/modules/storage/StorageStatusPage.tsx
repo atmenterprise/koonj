@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { ConnectorIcon, hasBrandMark } from '../../shared/ui/ConnectorIcon'
 import { useQueries } from '@tanstack/react-query'
 import { createColumnHelper, tableFeatures, useTable } from '@tanstack/react-table'
 import { DataTable } from '../../components/ui/data-table'
@@ -29,8 +30,9 @@ function Bar({ value, label, tone = 'bg-track' }: { value: number; label: string
 
 function LocationIcon({ connection }: { connection: StorageLocationStatusDTO }) {
   const cloud = isObjectStorage(connection)
-  return <span className={cn('grid size-8 shrink-0 place-items-center rounded-lg ring-1', toneSoft[cloud ? 'blue' : 'neutral'])}>
-    <Icon name={cloud ? 'cloud' : 'drive'} size={15} /></span>
+  return <span className={cn('grid size-8 shrink-0 place-items-center rounded-lg ring-1',
+    toneSoft[cloud && !hasBrandMark(connection.connectorId, connection.preset) ? 'blue' : 'neutral'])}>
+    <ConnectorIcon connectorId={connection.connectorId} preset={connection.preset} kind={cloud ? 'OBJECT' : 'MOUNTED'} /></span>
 }
 
 function Savings({ reclaimedBytes, description }: { reclaimedBytes: number; description: string }) {

@@ -132,32 +132,59 @@ public class ConnectorRegistry {
 
     public Map<String, ConnectorProvider> builtIn() { return builtIn; }
 
-    /** The version {@code project} uses: its pinned version, otherwise the newest installed one. */
+    /**
+     * The version {@code project} uses: its pinned version, otherwise the newest one. A built-in connector, such as
+     * {@code local}, is upgraded by installing a newer bundle of it; the built-in version serves until then, and again
+     * once every newer bundle is removed.
+     */
     public Resolved resolve(String connectorId, UUID project) throws StorageException {
         Objects.requireNonNull(connectorId, "connectorId");
-        ConnectorProvider local = builtIn.get(connectorId);
-        if (local != null) return new Resolved(connectorId, local.descriptor().version(), local, null);
         String key = connectorId + "\u0000" + project;
         CachedResolution cached = resolutions.get(key);
         Instant now = clock.instant();
         UUID installationId = cached != null && now.isBefore(cached.expiresAt()) ? cached.installationId() : null;
         if (installationId == null) {
-            installationId = choose(connectorId, project).getId();
+            ConnectorInstallation chosen = choose(connectorId, project);
+            installationId = chosen == null ? BUILT_IN : chosen.getId();
             resolutions.put(key, new CachedResolution(installationId, now.plusSeconds(RESOLUTION_SECONDS)));
+        }
+        if (BUILT_IN.equals(installationId)) {
+            ConnectorProvider shipped = builtIn.get(connectorId);
+            return new Resolved(connectorId, shipped.descriptor().version(), shipped, null);
         }
         return loaded(installationId);
     }
 
+    /** The installation {@code project} uses, or {@code null} for the built-in version. */
     private ConnectorInstallation choose(String connectorId, UUID project) throws StorageException {
         var candidates = installations.findByConnectorIdAndStatus(connectorId, ConnectorInstallation.Status.INSTALLED);
         String pinned = project == null ? null : projects.findByProjectIdAndConnectorId(project, connectorId)
                 .map(setting -> setting.getPinnedVersion()).orElse(null);
-        Optional<ConnectorInstallation> chosen = pinned != null
-                ? candidates.stream().filter(candidate -> candidate.getVersion().equals(pinned)).findFirst()
-                : candidates.stream().max(Comparator.comparing(ConnectorInstallation::getVersion, ConnectorVersions::compare));
-        return chosen.orElseThrow(() -> new StorageException(StorageException.Reason.INVALID_CONFIGURATION,
-                pinned != null ? "Connector " + connectorId + " " + pinned + " is not installed"
-                        : "Connector " + connectorId + " is not installed"));
+        ConnectorProvider shipped = builtIn.get(connectorId);
+        return select(connectorId, shipped == null ? null : shipped.descriptor().version(), candidates, pinned);
+    }
+
+    /**
+     * Chooses among installed versions and, for a built-in connector, its built-in version ({@code null} when it
+     * is not built in). Returns {@code null} when the built-in version is chosen: when it is pinned, or when no
+     * installed version is newer. Otherwise the pinned version, or the newest.
+     */
+    static ConnectorInstallation select(String connectorId, String builtInVersion, List<ConnectorInstallation> candidates,
+                                        String pinned) throws StorageException {
+        if (pinned != null) {
+            if (pinned.equals(builtInVersion)) return null;
+            return candidates.stream().filter(candidate -> candidate.getVersion().equals(pinned)).findFirst()
+                    .orElseThrow(() -> new StorageException(StorageException.Reason.INVALID_CONFIGURATION,
+                            "Connector " + connectorId + " " + pinned + " is not installed"));
+        }
+        Optional<ConnectorInstallation> newest = candidates.stream()
+                .max(Comparator.comparing(ConnectorInstallation::getVersion, ConnectorVersions::compare));
+        if (builtInVersion != null
+                && (newest.isEmpty() || ConnectorVersions.compare(newest.get().getVersion(), builtInVersion) <= 0)) {
+            return null;
+        }
+        return newest.orElseThrow(() -> new StorageException(StorageException.Reason.INVALID_CONFIGURATION,
+                "Connector " + connectorId + " is not installed"));
     }
 
     private Resolved loaded(UUID installationId) throws StorageException {
@@ -329,6 +356,9 @@ public class ConnectorRegistry {
             LOG.info("Connector unloaded id={} version={}", item.connectorId, item.version);
         }
     }
+
+    /** Marks a cached resolution to the built-in version. */
+    private static final UUID BUILT_IN = new UUID(0, 0);
 
     private record CachedResolution(UUID installationId, Instant expiresAt) {}
 
