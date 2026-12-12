@@ -5,6 +5,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.boot.web.embedded.tomcat.TomcatWebServer;
+import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -23,6 +25,7 @@ class ForwardedHeadersIntegrationTest {
 
     @LocalServerPort int port;
     @Autowired ObjectMapper json;
+    @Autowired ServletWebServerApplicationContext context;
 
     @Test
     void reportsTheProtocolAndPortTheClientUsed() throws Exception {
@@ -30,6 +33,14 @@ class ForwardedHeadersIntegrationTest {
         assertThat(apiUrl("X-Forwarded-Proto", "https", "X-Forwarded-Port", "443")).isEqualTo("https://localhost");
         assertThat(apiUrl("X-Forwarded-Proto", "https", "X-Forwarded-Port", "8443")).isEqualTo("https://localhost:8443");
         assertThat(apiUrl("X-Forwarded-Proto", "http", "X-Forwarded-Port", "8081")).isEqualTo("http://localhost:8081");
+    }
+
+    @Test
+    void listensOnHttpOnlyAndOnAllInterfacesByDefault() {
+        var connectors = ((TomcatWebServer) context.getWebServer()).getTomcat().getService().findConnectors();
+        assertThat(connectors).hasSize(1);
+        assertThat(connectors[0].getSecure()).isFalse();
+        assertThat(connectors[0].getProperty("address")).isNull();
     }
 
     @Test

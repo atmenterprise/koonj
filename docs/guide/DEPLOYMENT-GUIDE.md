@@ -119,6 +119,8 @@ directory of the deployment ZIP:
 | `docker-compose.yml` | The Docker stack with each `build:` section replaced by `appsthatmatter/koonj-<name>:${KOONJ_VERSION:-<version>}` |
 | `docker-compose.otel.yml`, `docker-compose.openobserve.yml` | Optional OpenObserve overlays |
 | `docker-compose.tls.yml` | Optional HTTPS overlay |
+| `docker-compose.tls-internal.yml`, `rabbitmq/` | Optional TLS overlay for PostgreSQL and RabbitMQ |
+| `docker-compose.ca.yml` | Optional overlay that trusts a private CA |
 | `.env.example` | Environment template with `KOONJ_VERSION` pinned to the release |
 | `keycloak/` | Realm template, `init-db.sql`, and the login theme |
 | `samba/` | Samba gateway configuration and entrypoint |
@@ -385,7 +387,75 @@ that connects over HTTP causes a redirect loop.
 If `koonj-ui` does not start, run `docker compose logs koonj-ui`. It stops with the
 reason when the mode, certificate or key is invalid.
 
-### 6. Scale services
+### 6. Encrypt PostgreSQL and RabbitMQ connections (optional)
+
+Connections to PostgreSQL and RabbitMQ are unencrypted by default and stay inside the
+Compose network.
+
+**Bundled services.** `docker-compose.tls-internal.yml` makes Koonj and Keycloak connect
+over TLS and check the certificate and hostname.
+
+1. Put `ca.crt`, `tls.crt` and `tls.key` in `certs-internal/` beside
+   `docker-compose.yml`, or set `KOONJ_INTERNAL_TLS_DIR`. The certificate must cover the
+   names `postgres` and `rabbitmq`, so it is normally issued by a private CA. Keep it
+   separate from the console's certificate. For testing, run
+   `./generate-dev-certs.sh -d certs-internal`.
+2. Start the stack with the overlay. Add `-f docker-compose.tls.yml` to use HTTPS too.
+
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.tls-internal.yml up -d --build --wait
+   ```
+
+Both services still accept unencrypted connections, so other tools keep working.
+
+To renew, replace the files and run `docker compose restart postgres rabbitmq` with the
+same `-f` options. If the CA changes, recreate the other services as well. Koonj cannot
+connect once the certificate expires, so track its end date. Certificates from
+`generate-dev-certs.sh` last 397 days.
+
+**External services.** Leave the overlay out and set the connection details in `.env`:
+
+```properties
+KOONJ_DB_URL=jdbc:postgresql://db.yourcompany.com:5432/koonj?reWriteBatchedInserts=true&sslmode=verify-full&sslrootcert=/etc/koonj/ca-bundle.crt
+KEYCLOAK_DB_URL=jdbc:postgresql://db.yourcompany.com:5432/keycloak?sslmode=verify-full&sslrootcert=/etc/koonj/ca-bundle.crt
+KOONJ_RABBITMQ_HOST=mq.yourcompany.com
+KOONJ_RABBITMQ_PORT=5671
+KOONJ_RABBITMQ_SSL=true
+KOONJ_RABBITMQ_CA_FILE=/etc/koonj/ca-bundle.crt
+```
+
+For a private CA, mount it with `docker-compose.ca.yml` as described in the next section.
+It appears in the containers at the path used above.
+
+For RabbitMQ certificates from a public CA, leave `KOONJ_RABBITMQ_CA_FILE` empty. For
+PostgreSQL, replace `sslrootcert=...` with
+`sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory`. JAR installs use the same settings
+with paths on the host.
+
+### 7. Trust a private certificate authority (optional)
+
+Koonj checks certificates on outbound connections and trusts public CAs. If your storage,
+mail server, webhooks or RabbitMQ use certificates from a private CA, add that CA:
+
+1. Put the CA certificates, in PEM format, in `ca-bundle.crt` beside
+   `docker-compose.yml`, or set `KOONJ_CA_BUNDLE_FILE` to their location. Include only
+   your own CAs. Public CAs stay trusted.
+2. Add `docker-compose.ca.yml` to the Compose command, alongside any other overlays:
+
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.ca.yml up -d --build --wait
+   ```
+
+The overlay covers the server, both workers, the FUSE gateway and Keycloak, which uses it
+for identity providers and mail. A container stops with the reason if the file is missing
+or contains an invalid certificate. After changing the file, recreate the containers by
+adding `--force-recreate` to the command.
+
+If you run the images without Compose, mount the file and set `KOONJ_CA_BUNDLE` to its path
+in the container. For JAR installs, import the CA into a copy of the JVM's `cacerts` file
+with `keytool`, then add `-Djavax.net.ssl.trustStore=<path>` to `JAVA_OPTS`.
+
+### 8. Scale services
 
 ```bash
 # Scale API and transfer workers independently
@@ -471,9 +541,9 @@ KOONJ_PUBLIC_UI_URL=https://koonj.yourcompany.com \
 ```
 
 **Option B — Manual import via Admin Console:**
-1. Replace `${KOONJ_PUBLIC_UI_URL:http://localhost:8080}` in
-   `koonj-realm.json` with the console URL. The Admin Console does not resolve
-   placeholders.
+1. In `koonj-realm.json`, replace the `redirectUris` and `post.logout.redirect.uris`
+   values that contain `${KOONJ_PUBLIC_UI_...}` with the console URL followed by `/*`.
+   The Admin Console does not resolve placeholders.
 2. Open the Keycloak Admin Console
 3. Create a new realm named `koonj`
 4. Import `koonj-realm.json` from the Realm Settings
@@ -537,6 +607,35 @@ sudo nginx -t && sudo systemctl reload nginx
 
 **Windows (IIS):** Create a new website pointing to `C:\koonj\web` with a
 URL Rewrite rule that proxies `/api/*` to `http://localhost:8080`.
+
+### 8. Serve the API over HTTPS without a proxy (optional)
+
+The server can serve HTTPS itself, for API and MCP clients that connect to it directly.
+HTTP on port 8080 keeps working. The server provides the API only, so the console still
+needs Nginx or IIS. If those already provide HTTPS, you don't need this.
+
+```properties
+KOONJ_SERVER_TLS_ENABLED=true
+KOONJ_SERVER_TLS_PORT=8443
+KOONJ_SERVER_TLS_CERT=/opt/koonj/certs/tls.crt
+KOONJ_SERVER_TLS_KEY=/opt/koonj/certs/tls.key
+```
+
+Both files are PEM. The certificate file holds your certificate followed by any
+intermediates, and the key must be unencrypted and readable by the account that runs
+Koonj. RSA, EC and Ed25519 keys are supported. The server refuses to start if the files
+are missing, invalid or don't belong together.
+
+To allow only HTTPS from other machines, add `KOONJ_SERVER_ADDRESS=127.0.0.1`. Port 8080
+then accepts local connections only, which a proxy or health check on the same machine
+can still use.
+
+Koonj checks the files every minute and uses a renewed certificate without a restart. If
+the new files are invalid, it logs a warning and keeps the current certificate.
+
+With several server processes on one machine, give each its own `KOONJ_SERVER_TLS_PORT`.
+Docker Compose does not use these settings. See
+[Serve HTTP and HTTPS](#5-serve-http-and-https) instead.
 
 ### 8. Verify
 
@@ -1016,7 +1115,11 @@ Koonj defaults to host or workload identity where available. Object storage can 
 | MinIO, RustFS, Scality and Custom S3 | `ENCRYPTED_CREDENTIALS` for access keys encrypted by Koonj, or `SECRET_REF` for AWS Secrets Manager. Prefer temporary sessions supplied through Secrets Manager where the provider supports them. |
 | AWS S3 using a legacy static key | `ENCRYPTED_CREDENTIALS` or `SECRET_REF`. Omit `endpointUrl` for AWS S3. |
 
-Custom S3 endpoints use HTTPS. The server setting `KOONJ_STORAGE_ALLOW_INSECURE_ENDPOINTS=true` is available for isolated development environments such as LocalStack. Deploy shared SaaS workers with egress restricted to approved object storage destinations, a trusted DNS resolver and separate worker roles from other services. Allow administrators to provision only the targets their projects need. Match worker mount permissions to Koonj project boundaries.
+Custom S3 endpoints use HTTPS. Set `KOONJ_STORAGE_ALLOW_INSECURE_ENDPOINTS=true` to also allow plain HTTP, for example with a local MinIO or LocalStack. For HTTPS endpoints that use a private CA, see [Trust a private certificate authority](#7-trust-a-private-certificate-authority-optional).
+
+> **Upgrading:** earlier Compose files ignored this setting and always allowed HTTP. Compose now uses the value in `.env`, and `.env.example` has always set it to `false`. Existing HTTP connections keep working, but to add or edit one, set it to `true`.
+
+Deploy shared SaaS workers with egress restricted to approved object storage destinations, a trusted DNS resolver and separate worker roles from other services. Allow administrators to provision only the targets their projects need. Match worker mount permissions to Koonj project boundaries.
 
 ### Test with LocalStack from Docker Compose
 
@@ -1276,6 +1379,8 @@ format the next time credentials are saved. The API still accepts and returns `p
 | Variable | Default | Description |
 | -------- | ------- | ----------- |
 | `KOONJ_DB_URL` | `jdbc:postgresql://localhost:5432/koonj` | JDBC connection URL |
+| `KEYCLOAK_DB_URL` | bundled PostgreSQL | Docker only: JDBC URL for Keycloak's database |
+| `KOONJ_INTERNAL_TLS_DIR` | `./certs-internal` | Docker only: host directory with the certificate files for `docker-compose.tls-internal.yml` |
 | `KOONJ_DB_USERNAME` | `koonj` | Database user |
 | `KOONJ_DB_PASSWORD` | — | Database password (**required**) |
 | `KOONJ_DDL_AUTO` | `update` | Hibernate DDL mode (`update`, `validate`, `none`) |
@@ -1285,6 +1390,9 @@ format the next time credentials are saved. The API still accepts and returns `p
 | `KOONJ_CORS_ALLOWED_ORIGINS` | `http://localhost:5173` | Comma-separated CORS origins |
 | `KOONJ_FORWARD_HEADERS_STRATEGY` | `native` | How the server reads `X-Forwarded-*`: `native` (from proxies on private addresses), `framework` (from any client) or `none` |
 | `KOONJ_TRUSTED_PROXIES` | — | Docker UI only: comma-separated IP addresses or CIDR ranges of proxies in front of `koonj-ui` |
+| `KOONJ_CA_BUNDLE_FILE` | `./ca-bundle.crt` | Docker only: host path of the PEM file of private CAs for `docker-compose.ca.yml` |
+| `KOONJ_CA_BUNDLE` | — | Docker images only: path in the container to a PEM file of additional CAs. Set by `docker-compose.ca.yml` |
+| `KOONJ_STORAGE_ALLOW_INSECURE_ENDPOINTS` | `false` | Allow plain HTTP storage endpoints. Compose uses `true` if `.env` doesn't set it |
 | `KOONJ_TLS_MODE` | `http` | Docker UI only: `http`, `both` or `redirect`. Defaults to `redirect` with `docker-compose.tls.yml` |
 | `KOONJ_TLS_CERT_DIR` | `./certs` | Docker UI only: host directory with the certificate and key |
 | `KOONJ_TLS_CERT_FILE` | `tls.crt` | Docker UI only: PEM certificate chain, relative to the certificate directory |
@@ -1297,6 +1405,11 @@ format the next time credentials are saved. The API still accepts and returns `p
 | `KOONJ_KEYCLOAK_TLS_CERT_FILE` | `KOONJ_TLS_CERT_FILE` | Docker only: Keycloak certificate chain, relative to the certificate directory |
 | `KOONJ_KEYCLOAK_TLS_KEY_FILE` | `KOONJ_TLS_KEY_FILE` | Docker only: Keycloak key, relative to the certificate directory |
 | `KOONJ_TLS_HSTS_MAX_AGE` | `0` | Docker UI only: HSTS lifetime in seconds, in `redirect` mode |
+| `KOONJ_SERVER_TLS_ENABLED` | `false` | JAR installs only: also serve the API over HTTPS |
+| `KOONJ_SERVER_TLS_PORT` | `8443` | JAR installs only: server HTTPS port |
+| `KOONJ_SERVER_TLS_CERT` | — | JAR installs only: path to the PEM certificate chain |
+| `KOONJ_SERVER_TLS_KEY` | — | JAR installs only: path to the unencrypted PEM key |
+| `KOONJ_SERVER_ADDRESS` | all interfaces | JAR installs only: address for the HTTP port, such as `127.0.0.1` |
 | `KOONJ_SERVER_PORT` | `8080` | Server HTTP port |
 | `KOONJ_MAX_THREADS` | `200` | Tomcat max threads |
 | `KOONJ_BASIC_AUTH_ENABLED` | `false` | Enable HTTP Basic Auth |
@@ -1339,6 +1452,7 @@ Point the worker at the same database as the API using `KOONJ_DB_URL`,
 | `KOONJ_RABBITMQ_PASSWORD` | required in production Compose | Broker password |
 | `KOONJ_RABBITMQ_VHOST` | `koonj` | Broker virtual host |
 | `KOONJ_RABBITMQ_SSL` | `false` | Enable AMQP over TLS |
+| `KOONJ_RABBITMQ_CA_FILE` | — | PEM file of CAs to trust for RabbitMQ. Empty uses public CAs. `KOONJ_TRANSFER_RABBIT_CA_FILE` overrides it for transfers |
 | `KOONJ_NOTIFICATION_DB_POOL_SIZE` | `4` | Worker PostgreSQL connection pool limit |
 | `KOONJ_NOTIFICATION_EMAIL_CONCURRENCY` | `2` | SMTP consumers per worker instance |
 | `KOONJ_NOTIFICATION_WEBHOOK_CONCURRENCY` | `2` | Webhook consumers per worker instance |
@@ -1597,6 +1711,8 @@ Use a private client configuration or secret store and keep PATs out of version 
 
 Install Node.js 20 or later and use `mcp/mcp-bridge.mjs` from the extracted deployment bundle or [mcp-bridge.mjs](../../deploy/scripts/mcp/mcp-bridge.mjs) from the repository. Put this entry under `mcpServers` in `claude_desktop_config.json`. Use absolute paths to your Node executable and the script. On Windows, double backslashes in JSON paths, or use forward slashes.
 
+If Koonj uses a certificate from a private CA, add `"NODE_EXTRA_CA_CERTS": "/absolute/path/to/ca.crt"` to the `env` settings of the bridge.
+
 ```json
 {
   "mcpServers": {
@@ -1771,7 +1887,7 @@ Search uses the project’s last-modified thresholds for `HOT`, `WARM`, and `COL
 - [ ] Bind Keycloak admin console to internal network only
 - [ ] Set `KOONJ_DDL_AUTO=validate` after initial schema creation
 - [ ] Restrict filesystem permissions on `koonj.env` (`chmod 600`)
-- [ ] Enable PostgreSQL SSL connections
+- [ ] Encrypt PostgreSQL and RabbitMQ connections if they leave the host (`docker-compose.tls-internal.yml`, or TLS settings for external services)
 - [ ] Review and harden `koonj-realm.json` (disable self-registration if needed)
 
 ---

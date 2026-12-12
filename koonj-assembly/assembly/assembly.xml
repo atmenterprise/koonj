@@ -20,6 +20,8 @@
                 <include>docker-compose.otel.yml</include>
                 <include>docker-compose.openobserve.yml</include>
                 <include>docker-compose.tls.yml</include>
+                <include>docker-compose.ca.yml</include>
+                <include>docker-compose.tls-internal.yml</include>
             </includes>
             <fileMode>0644</fileMode>
             <lineEnding>unix</lineEnding>
@@ -116,6 +118,26 @@
             <lineEnding>unix</lineEnding>
         </file>
 
+        <!-- Entrypoint of the Java images -->
+        <file>
+            <source>../deploy/docker/koonj-java-entrypoint.sh</source>
+            <outputDirectory>docker/server</outputDirectory>
+            <fileMode>0755</fileMode>
+            <lineEnding>unix</lineEnding>
+        </file>
+        <file>
+            <source>../deploy/docker/koonj-java-entrypoint.sh</source>
+            <outputDirectory>docker/notification-worker</outputDirectory>
+            <fileMode>0755</fileMode>
+            <lineEnding>unix</lineEnding>
+        </file>
+        <file>
+            <source>../deploy/docker/koonj-java-entrypoint.sh</source>
+            <outputDirectory>docker/fuse</outputDirectory>
+            <fileMode>0755</fileMode>
+            <lineEnding>unix</lineEnding>
+        </file>
+
         <!-- Startup scripts that write koonj-ui's trusted proxies, listeners and config.js -->
         <file>
             <source>../deploy/docker/koonj-ui/36-koonj-tls.sh</source>
@@ -147,6 +169,14 @@
         <file>
             <source>../deploy/docker/nginx/koonj-locations.inc.template</source>
             <outputDirectory>docker/ui</outputDirectory>
+            <fileMode>0644</fileMode>
+            <lineEnding>unix</lineEnding>
+        </file>
+
+        <!-- RabbitMQ TLS listener -->
+        <file>
+            <source>../deploy/docker/rabbitmq/30-koonj-tls.conf</source>
+            <outputDirectory>docker/rabbitmq</outputDirectory>
             <fileMode>0644</fileMode>
             <lineEnding>unix</lineEnding>
         </file>

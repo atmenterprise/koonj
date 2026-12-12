@@ -1,0 +1,87 @@
+# TLS between Koonj and the bundled PostgreSQL and RabbitMQ. Use with docker-compose.yml from this directory,
+# with or without docker-compose.tls.yml.
+# Put ca.crt, tls.crt and tls.key in ./certs-internal, or set KOONJ_INTERNAL_TLS_DIR. The certificate must cover
+# the names postgres and rabbitmq. ./generate-dev-certs.sh -d certs-internal creates a suitable set. Then:
+# docker compose -f docker-compose.yml -f docker-compose.tls-internal.yml up -d --wait
+x-internal-ca: &internal-ca
+  type: bind
+  source: ${KOONJ_INTERNAL_TLS_DIR:-./certs-internal}/ca.crt
+  target: /etc/koonj/internal-ca.crt
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-internal-certificates: &internal-certificates
+  type: bind
+  source: ${KOONJ_INTERNAL_TLS_DIR:-./certs-internal}
+  target: /etc/koonj/internal-tls
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  # Both services need a private copy of the key that only their own user can read. Restart them to apply renewed files.
+  postgres:
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        install -d -o postgres -g postgres -m 700 /etc/postgresql-tls
+        install -o postgres -g postgres -m 600 /etc/koonj/internal-tls/tls.crt /etc/koonj/internal-tls/tls.key /etc/postgresql-tls/
+        exec docker-entrypoint.sh "$$@"
+      - postgres
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/etc/postgresql-tls/tls.crt
+      - -c
+      - ssl_key_file=/etc/postgresql-tls/tls.key
+    volumes:
+      - *internal-certificates
+
+  rabbitmq:
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        install -d -o rabbitmq -g rabbitmq -m 700 /etc/rabbitmq/tls
+        install -o rabbitmq -g rabbitmq -m 600 /etc/koonj/internal-tls/ca.crt /etc/koonj/internal-tls/tls.crt /etc/koonj/internal-tls/tls.key /etc/rabbitmq/tls/
+        exec docker-entrypoint.sh "$$@"
+      - rabbitmq
+    command: ["rabbitmq-server"]
+    volumes:
+      - *internal-certificates
+      - ./rabbitmq/30-koonj-tls.conf:/etc/rabbitmq/conf.d/30-koonj-tls.conf:ro
+
+  keycloak:
+    environment:
+      KC_DB_URL: "jdbc:postgresql://postgres:5432/keycloak?sslmode=verify-full&sslrootcert=/etc/koonj/internal-ca.crt"
+    volumes:
+      - *internal-ca
+
+  koonj-server:
+    environment: &internal-tls-clients
+      KOONJ_DB_URL: "jdbc:postgresql://postgres:5432/${KOONJ_DB_NAME:-koonj}?reWriteBatchedInserts=true&sslmode=verify-full&sslrootcert=/etc/koonj/internal-ca.crt"
+      KOONJ_TRANSFER_RABBIT_HOST: rabbitmq
+      KOONJ_TRANSFER_RABBIT_PORT: "5671"
+      KOONJ_TRANSFER_RABBIT_SSL: "true"
+      KOONJ_TRANSFER_RABBIT_CA_FILE: /etc/koonj/internal-ca.crt
+    volumes:
+      - *internal-ca
+
+  koonj-transfer-worker:
+    environment: *internal-tls-clients
+    volumes:
+      - *internal-ca
+
+  koonj-notification-worker:
+    environment:
+      KOONJ_DB_URL: "jdbc:postgresql://postgres:5432/${KOONJ_DB_NAME:-koonj}?sslmode=verify-full&sslrootcert=/etc/koonj/internal-ca.crt"
+      KOONJ_RABBITMQ_HOST: rabbitmq
+      KOONJ_RABBITMQ_PORT: "5671"
+      KOONJ_RABBITMQ_SSL: "true"
+      KOONJ_RABBITMQ_CA_FILE: /etc/koonj/internal-ca.crt
+    volumes:
+      - *internal-ca

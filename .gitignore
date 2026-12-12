@@ -182,5 +182,7 @@ dist
 
 # TLS certificates and keys
 /deploy/docker/certs/
+/deploy/docker/certs-internal/
+/deploy/docker/ca-bundle.crt
 *.key
 *.pem

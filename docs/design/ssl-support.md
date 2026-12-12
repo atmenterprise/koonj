@@ -1,6 +1,6 @@
 # Plan: SSL/TLS support (HTTP and HTTPS)
 
-Status: In progress. Phases 0 to 2 are implemented.
+Status: Implemented (all phases)
 Related branch: `54-enable-ssl-support`
 
 ## Goals
@@ -91,11 +91,14 @@ docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d    # HTTPS,
 | `KOONJ_KEYCLOAK_HTTPS_PORT` | `8543` | Published Keycloak HTTPS port |
 | `KOONJ_KEYCLOAK_HTTPS_BIND` | `127.0.0.1` | Host address for the Keycloak HTTPS port |
 | `KOONJ_KEYCLOAK_TLS_CERT_FILE`, `_KEY_FILE` | console certificate and key | For a separate Keycloak hostname |
+| `KOONJ_CA_BUNDLE_FILE` | `./ca-bundle.crt` | Host path of the bundle, used by `docker-compose.ca.yml` |
 | `KOONJ_CA_BUNDLE` | empty | Container path to a PEM file of additional trusted CAs |
 | `KOONJ_SERVER_TLS_ENABLED` | `false` | Adds an HTTPS connector to the server |
 | `KOONJ_SERVER_TLS_PORT` | `8443` | Port for that connector |
 | `KOONJ_SERVER_TLS_CERT`, `KOONJ_SERVER_TLS_KEY` | empty | Paths to the server's PEM files |
 | `KOONJ_SERVER_ADDRESS` | all interfaces | Bind address for HTTP 8080. Use `127.0.0.1` to make direct access HTTPS only |
+| `KOONJ_RABBITMQ_CA_FILE`, `KOONJ_TRANSFER_RABBIT_CA_FILE` | empty | PEM file of CAs to trust for RabbitMQ |
+| `KOONJ_INTERNAL_TLS_DIR` | `./certs-internal` | Certificate files for the bundled PostgreSQL and RabbitMQ |
 | `KOONJ_DB_URL`, `KEYCLOAK_DB_URL` | current URLs | Now overridable in Compose, so TLS options can be added |
 
 Existing settings that change:
@@ -125,7 +128,7 @@ KOONJ_KEYCLOAK_HTTPS_BIND=0.0.0.0
 | 2. Keycloak sign-in | Sign-in works in every mode | 1 |
 | 3. Outbound trust | Private CAs work and the storage HTTP setting takes effect | None |
 | 4. Direct server HTTPS | HTTPS without Nginx, alongside HTTP | 0 |
-| 5. Internal services | Optional TLS for PostgreSQL and RabbitMQ | 3 |
+| 5. Internal services | Optional TLS for PostgreSQL and RabbitMQ | None |
 
 **Phases 0 to 2 are the minimum release.** Release Phases 1 and 2 together: an HTTPS console can't sign in through an HTTP Keycloak, except where browsers exempt `localhost`.
 
@@ -192,18 +195,19 @@ KOONJ_KEYCLOAK_HTTPS_BIND=0.0.0.0
 
 ### Phase 3: Outbound trust
 
-- Add a shared startup script, `koonj-java-entrypoint.sh`, to the server, notification worker and FUSE images. The transfer worker uses the server image. If `KOONJ_CA_BUNDLE` is set, the script copies the JVM's default truststore to a temporary file, imports every certificate in the bundle and points the JVM at the copy. Public CAs stay trusted, and it works as a non-root user.
-- Stop at startup if the bundle is unreadable or contains no certificates.
-- Keep `tini`, signal handling and the existing JVM memory options.
-- **Check each storage connector.** Connectors live in the `storage-connectors` repository. Those using the JVM's default trust need no change; any with a native or custom TLS client need a fix there.
-- Document `NODE_EXTRA_CA_CERTS` for `mcp-bridge.mjs`, which runs on the user's machine.
-- Replace the two hardcoded `KOONJ_STORAGE_ALLOW_INSECURE_ENDPOINTS: "true"` values with `${KOONJ_STORAGE_ALLOW_INSECURE_ENDPOINTS:-true}`. New installs get `false` from `.env.example`, and HTTP storage stays available by choice.
+- A shared startup script, `koonj-java-entrypoint.sh`, is the entrypoint of the server, notification worker and FUSE images. The transfer worker uses the server image. If `KOONJ_CA_BUNDLE` is set, the script copies the JVM's default truststore to a temporary file, imports every certificate in the bundle and points the JVM at the copy. Public CAs stay trusted, and it works as a non-root user.
+- The container stops if the bundle is unreadable, contains no certificates or contains an invalid one.
+- `tini`, signal handling, existing `JDK_JAVA_OPTIONS` and JVM memory options are kept.
+- `docker-compose.ca.yml` mounts the bundle into the Java services and Keycloak (`KC_TRUSTSTORE_PATHS`).
+- **Storage connectors:** the S3 connector's Netty client uses the JVM's trusted CAs, which was tested. Connectors with a native or custom TLS client would need a change in the `storage-connectors` repository.
+- `mcp-bridge.mjs` runs on the user's machine, so the guide documents `NODE_EXTRA_CA_CERTS`.
+- Compose now passes `KOONJ_STORAGE_ALLOW_INSECURE_ENDPOINTS` from `.env` instead of always using `true`. It falls back to `true` when unset. New installs get `false` from `.env.example`, and HTTP storage stays available by choice.
 
-> **Upgrade note:** most existing `.env` files contain `false`, copied from the example and ignored until now. Installs using HTTP storage endpoints must set it to `true` before upgrading.
+> **Upgrade note:** most existing `.env` files contain `false`, copied from the example and ignored until now. The setting is checked when a connection is created or edited, so existing HTTP connections keep working. Set it to `true` to add or edit one.
 
-We will not add a "trust all certificates" option.
+There is no "trust all certificates" option.
 
-**Done when** S3, SMTP, webhook and RabbitMQ connections succeed with a private CA in the bundle and fail without it.
+**Done when** connections that use a private CA succeed with the bundle and fail without it.
 
 ### Phase 4: Direct HTTPS on the server
 
@@ -211,23 +215,28 @@ This is for installs that run the JAR without Nginx.
 
 - Keep the existing HTTP connector on 8080 and add a second Tomcat connector for HTTPS, in a new `ServerTlsConfiguration`. Spring Boot's `server.ssl` is not enough because it converts the only connector to HTTPS.
 - Load PEM files, allow TLS 1.2 and 1.3, and refuse to start if the files are invalid.
-- Reload certificates when the files change, without a restart.
+- Check the files every minute and apply renewed certificates without a restart. Keep the current certificate if the new files are invalid.
 - Map `server.address` to `KOONJ_SERVER_ADDRESS`. Health checks and Nginx keep using 8080.
 
 **Tests:** both connectors serve the same request; with TLS disabled only HTTP listens; invalid files stop startup; authentication and permissions are identical on both.
 
 ### Phase 5: PostgreSQL and RabbitMQ
 
+This does not need Phase 3. The PostgreSQL driver (`sslrootcert`) and Spring's RabbitMQ client can each be given a CA file directly.
+
 **External services** need configuration only:
 
-- PostgreSQL: use `sslmode=verify-full` in `KOONJ_DB_URL`. Add `sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory` to use the truststore from Phase 3. Apply it to the server, transfer worker and notification worker. Set `KEYCLOAK_DB_URL` separately, with Keycloak's own CA configuration.
-- RabbitMQ: set `KOONJ_RABBITMQ_SSL=true` and port 5671. Confirm in a test that certificate and hostname checks are on.
+- PostgreSQL: set `KOONJ_DB_URL` and `KEYCLOAK_DB_URL` with `sslmode=verify-full`.
+- RabbitMQ: set `KOONJ_RABBITMQ_SSL=true`, port 5671 and, for a private CA, `KOONJ_RABBITMQ_CA_FILE`. `KOONJ_TRANSFER_RABBIT_CA_FILE` overrides it for transfers. The certificate and hostname are checked.
 
 **Bundled services** get a second overlay, `docker-compose.tls-internal.yml`:
 
 - PostgreSQL: `ssl=on`. It accepts plain and TLS connections on the same port.
-- RabbitMQ: add a `rabbitmq.conf` with a TLS listener on 5671, keeping 5672.
-- Certificates must include the names `postgres` and `rabbitmq`. Each key must be readable by its service user, and PostgreSQL rejects keys with loose permissions, so a small startup step copies the key and sets ownership.
+- RabbitMQ: `30-koonj-tls.conf` adds a TLS listener on 5671, keeping 5672.
+- The certificate must include the names `postgres` and `rabbitmq`, so it has its own directory, `KOONJ_INTERNAL_TLS_DIR`. Only the two services see the key. Clients mount `ca.crt` alone.
+- Each service copies the key at startup so that only its own user can read it, as PostgreSQL requires.
+
+**Pitfall:** naming an SSL bundle in `spring.rabbitmq.ssl.bundle` turns TLS on even when `ssl.enabled` is `false`. `application.yml` leaves the name empty unless TLS is on.
 
 **Done when** the stack runs an archive and recall job with TLS on both services, and again without it.
 
@@ -245,19 +254,23 @@ This is for installs that run the JAR without Nginx.
 | `deploy/docker/docker-compose.yml` | 0, 1, 2, 3, 5 | New settings, health check, overridable URLs |
 | `deploy/docker/docker-compose.tls.yml` | 1, 2 | **New.** HTTPS overlay |
 | `deploy/docker/docker-compose.tls-internal.yml` | 5 | **New.** Internal TLS overlay |
-| `deploy/docker/rabbitmq/rabbitmq.conf` | 5 | **New.** TLS listener |
+| `deploy/docker/rabbitmq/30-koonj-tls.conf` | 5 | **New.** TLS listener |
 | `.github/scripts/test-keycloak-tls.sh` | 2 | **New.** Keycloak HTTPS and redirect URI checks |
+| `.github/scripts/test-internal-tls.sh` | 5 | **New.** Checks that every client uses TLS and rejects an untrusted CA |
+| `koonj-notification-worker/.../application.yml` | 5 | RabbitMQ CA |
 | `.github/scripts/test-koonj-ui.sh` | 0, 1 | **New.** HTTP and HTTPS checks for the UI image |
 | `deploy/docker/.env.example` | All | New settings, with comments |
 | `deploy/keycloak/koonj-realm.json` | 2 | HTTP and HTTPS redirect URIs |
 | `deploy/scripts/tls/generate-dev-certs.sh` | 1 | **New.** Development certificates |
+| `deploy/docker/docker-compose.ca.yml` | 3 | **New.** Private CA overlay |
+| `.github/scripts/test-ca-bundle.sh` | 3 | **New.** CA checks for the Java images |
 | `deploy/docker/koonj-java-entrypoint.sh` | 3 | **New.** Truststore setup |
 | `deploy/docker/{koonj-server,koonj-notification-worker,koonj-fuse}/Dockerfile` | 3 | Use the new entrypoint |
-| `koonj-server/.../application.yml` | 0, 4 | Forwarded headers, TLS settings |
+| `koonj-server/.../application.yml` | 0, 4, 5 | Forwarded headers, TLS settings, RabbitMQ CA |
 | `koonj-server/.../security/SecurityConfiguration.java` | 0 | Disable Spring's HSTS |
-| `koonj-server/.../ServerTlsConfiguration.java` | 4 | **New.** HTTPS connector |
+| `koonj-server/.../security/ServerTlsConfiguration.java` | 4 | **New.** HTTPS connector |
 | `koonj-assembly/assembly/assembly.xml` | 0, 1, 3, 5 | Package all new files |
-| `koonj-assembly/assembly/cli-bundle.xml` | 1, 5 | Package overlays, `rabbitmq.conf` and the certificate script |
+| `koonj-assembly/assembly/cli-bundle.xml` | 1, 3, 5 | Package overlays, `30-koonj-tls.conf` and the certificate script |
 | `.github/workflows/ci.yml` | 0, 1, 3, 5 | File checks, Compose checks, TLS smoke test |
 | `.gitignore` | 1 | Certificates and keys |
 | `docs/guide/DEPLOYMENT-GUIDE.md` | All | See below |
@@ -319,7 +332,4 @@ Each PR includes its own settings, packaging, CI checks and documentation.
 
 1. **HTTP browser sign-in is supported on `localhost` only.** API clients can use HTTP from anywhere. Remote browsers use HTTPS (see Phase 2).
 2. **Keycloak keeps its own hostname or port.** It is not served under the console, so existing installs keep their Keycloak setup.
-
-## Open decisions
-
-1. **Is direct server HTTPS (Phase 4) needed?** Deployments that use Nginx don't need it. Recommendation: do it after Phase 3, and only if JAR installs without Nginx are supported.
+3. **The server can serve HTTPS directly (Phase 4).** It is for JAR installs, so Docker Compose does not expose its settings.

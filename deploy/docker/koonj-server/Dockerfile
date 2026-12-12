@@ -23,6 +23,9 @@ RUN mkdir -p /var/cache/koonj-connectors && chown koonj:koonj /var/cache/koonj-c
 # ── Application layout ──────────────────────────────────────────────────────
 WORKDIR /opt/koonj
 COPY koonj-server.jar /opt/koonj/app.jar
+# Trusts the CAs in KOONJ_CA_BUNDLE, then starts the command
+COPY koonj-java-entrypoint.sh /usr/local/bin/koonj-java-entrypoint.sh
+RUN chmod 0755 /usr/local/bin/koonj-java-entrypoint.sh
 
 # ── JVM tuning (container-aware defaults) ────────────────────────────────────
 ENV JAVA_OPTS="-XX:+UseContainerSupport \
@@ -42,5 +45,5 @@ USER koonj
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=3 \
   CMD curl -sf http://localhost:8080/actuator/health || exit 1
 
-ENTRYPOINT ["tini", "--"]
+ENTRYPOINT ["tini", "--", "/usr/local/bin/koonj-java-entrypoint.sh"]
 CMD ["sh", "-c", "exec java ${JAVA_OPTS} -jar /opt/koonj/app.jar"]

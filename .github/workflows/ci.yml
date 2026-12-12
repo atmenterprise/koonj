@@ -167,6 +167,12 @@ jobs:
           test -f docker/docker-compose.otel.yml
           test -f docker/docker-compose.openobserve.yml
           test -f docker/docker-compose.tls.yml
+          test -f docker/docker-compose.ca.yml
+          test -x docker/server/koonj-java-entrypoint.sh
+          test -x docker/notification-worker/koonj-java-entrypoint.sh
+          test -x docker/fuse/koonj-java-entrypoint.sh
+          test -f docker/docker-compose.tls-internal.yml
+          test -f docker/rabbitmq/30-koonj-tls.conf
           test -x docker/generate-dev-certs.sh
           test -x docker/setup-host-mount.sh
           test -x docker/mcp/mcp-bridge.mjs
@@ -189,6 +195,9 @@ jobs:
           test -f docker-compose.otel.yml
           test -f docker-compose.openobserve.yml
           test -f docker-compose.tls.yml
+          test -f docker-compose.ca.yml
+          test -f docker-compose.tls-internal.yml
+          test -f rabbitmq/30-koonj-tls.conf
           test -x generate-dev-certs.sh
           test -f .env.example
           test -f keycloak/init-db.sql
@@ -218,6 +227,8 @@ jobs:
           grep -q '^KOONJ_CONNECTOR_ALLOW_UNSIGNED=false' .env.example
           docker compose --env-file .env.example --profile smb -f docker-compose.yml config -q
           docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.tls.yml config -q
+          docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.tls-internal.yml config -q
+          docker compose --env-file .env.example --profile smb -f docker-compose.yml -f docker-compose.ca.yml config -q
           OPENOBSERVE_ROOT_EMAIL=ci@example.com OPENOBSERVE_ROOT_PASSWORD=ci-config-only \
             OPENOBSERVE_AUTHORIZATION='Basic Y2k=' \
             docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.otel.yml config -q
@@ -232,6 +243,8 @@ jobs:
           cd dist/koonj-*/docker
           docker compose --env-file .env.example --profile smb -f docker-compose.yml config -q
           docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.tls.yml config -q
+          docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.tls-internal.yml config -q
+          docker compose --env-file .env.example --profile smb -f docker-compose.yml -f docker-compose.ca.yml config -q
           OPENOBSERVE_ROOT_EMAIL=ci@example.com OPENOBSERVE_ROOT_PASSWORD=ci-config-only \
             OPENOBSERVE_AUTHORIZATION='Basic Y2k=' \
             docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.otel.yml config -q
@@ -245,3 +258,9 @@ jobs:
 
       - name: Test Keycloak over HTTPS
         run: .github/scripts/test-keycloak-tls.sh dist/koonj-*/docker
+
+      - name: Test Private CA Trust in the Java Images
+        run: .github/scripts/test-ca-bundle.sh koonj-server:test koonj-notification-worker:test koonj-fuse:test
+
+      - name: Test TLS for PostgreSQL and RabbitMQ
+        run: .github/scripts/test-internal-tls.sh dist/koonj-*/docker
