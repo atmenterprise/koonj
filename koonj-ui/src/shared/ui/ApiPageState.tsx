@@ -1,3 +1,4 @@
+import { CraneLoader } from './CraneLoader'
 import { Button, Icon } from './primitives'
 
 type ApiPageStateProps = {
@@ -17,13 +18,8 @@ export function ApiPageState(props: ApiPageStateProps) {
     aria-labelledby={error ? undefined : 'api-page-title'} aria-label={error ? 'Page recovery' : undefined}>
     <div className="w-full max-w-[420px] rounded-xl border border-dashed border-border bg-surface px-8 py-10 text-center">
       {!error && <div role="status" className="flex flex-col items-center">
-        <span className="mb-4 grid size-10 place-items-center rounded-full border border-border bg-surface-muted text-muted-foreground">
-          <Icon name="server" size={18} />
-        </span>
-        <h1 id="api-page-title" className="text-[15px] font-medium tracking-tight">{props.loadingLabel}</h1>
-        <div className="mt-5 h-1 w-32 overflow-hidden rounded-full bg-subtle" aria-hidden="true">
-          <div className="h-full w-2/5 animate-[koonj-sweep_1.2s_ease-in-out_infinite_alternate] rounded-full bg-track" />
-        </div>
+        <CraneLoader />
+        <h1 id="api-page-title" className="mt-5 text-[15px] font-medium tracking-tight">{props.loadingLabel}</h1>
       </div>}
       {props.error && <div className="flex flex-col items-center gap-5">
         <span className="grid size-10 place-items-center rounded-full border border-tone-red-border bg-tone-red-bg text-tone-red-fg">

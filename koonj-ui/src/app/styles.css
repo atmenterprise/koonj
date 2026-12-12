@@ -31,6 +31,8 @@
   --catalog-icon: #71717a;
   --ring: #a1a1aa;
   --brand: #f5c518;
+  --logo-tile: #fad43c;
+  --logo-ink: #251f08;
   --positive: #15803d;
   --error: #dc2626;
   --danger: #dc2626;
@@ -880,6 +882,34 @@
 
   .loading-rows { display: grid; gap: 8px; padding: 14px; }
   .loading-rows > div { height: 28px; border-radius: 6px; background: linear-gradient(90deg, var(--subtle) 25%, var(--surface-muted) 50%, var(--subtle) 75%); background-size: 200% 100%; animation: koonj-shimmer 1.4s ease-in-out infinite; }
+  /* The crane loader keeps the logo colors in every theme. Wings scale across the line where they join the back (-28deg). */
+  .crane-loader { display: block; flex: 0 0 auto; overflow: hidden; border-radius: 21.9%; }
+  .crane-loader * { transform-box: view-box; }
+  .crane-tile { fill: var(--logo-tile); }
+  .crane-solid { fill: var(--logo-ink); }
+  .crane-shape, .crane-line, .crane-wing-far { fill: var(--logo-tile); stroke: var(--logo-ink); stroke-width: 34; stroke-linecap: round; stroke-linejoin: round; }
+  .crane-line { fill: none; }
+  .crane-feather { fill: none; stroke: var(--logo-ink); stroke-width: 20; stroke-linecap: round; }
+  .crane-edge { fill: none; stroke: var(--logo-ink); stroke-width: 8; }
+  .crane-pulse { fill: none; stroke: #fff; stroke-width: 14; stroke-linecap: round; stroke-dasharray: .22 2; stroke-dashoffset: .3; animation: crane-pulse 1.6s linear infinite; }
+  .crane-node { fill: var(--logo-tile); stroke: var(--logo-ink); stroke-width: 9; animation: crane-node 1.6s ease-out infinite; }
+  .crane-bird { animation: crane-bob 1.6s ease-in-out infinite; }
+  .crane-wing { transform-origin: 515px 500px; animation: crane-flap 1.6s infinite; }
+  .crane-wing-far { stroke: color-mix(in srgb, var(--logo-ink) 50%, var(--logo-tile)); animation-delay: -1.52s; }
+  .crane-legs { transform-origin: 450px 670px; animation: crane-legs 1.6s ease-in-out infinite; }
+  .crane-packet { opacity: 0; animation: crane-packet 2.68s linear infinite; }
+  .crane-trail { stroke: var(--logo-ink); stroke-width: 8; stroke-linecap: round; opacity: .45; }
+  @keyframes crane-flap {
+    0%, 100% { animation-timing-function: ease-in; transform: rotate(-28deg) skewX(0deg) scaleY(1) rotate(28deg); }
+    25% { animation-timing-function: ease-out; transform: rotate(-28deg) skewX(-14deg) scaleY(.3) rotate(28deg); }
+    50% { animation-timing-function: ease-in; transform: rotate(-28deg) skewX(0deg) scaleY(-.62) rotate(28deg); }
+    75% { animation-timing-function: ease-out; transform: rotate(-28deg) skewX(14deg) scaleY(.2) rotate(28deg); }
+  }
+  @keyframes crane-bob { 0%, 100% { transform: translateY(14px); } 50% { transform: translateY(-22px); } }
+  @keyframes crane-legs { 0%, 100% { transform: rotate(0deg); } 50% { transform: rotate(5deg); } }
+  @keyframes crane-pulse { to { stroke-dashoffset: -1.1; } }
+  @keyframes crane-node { 0%, 45%, 100% { fill: var(--logo-tile); } 12% { fill: #fff; } }
+  @keyframes crane-packet { 0% { opacity: 0; transform: translateX(1040px); } 20%, 75% { opacity: .7; } 100% { opacity: 0; transform: translateX(-180px); } }
   @keyframes koonj-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 
 

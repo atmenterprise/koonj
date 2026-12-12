@@ -23,6 +23,14 @@ describe('workspace request notifications', () => {
     }))
     expect(workspace).toContain('Try again')
     expect(workspace).not.toContain(error.message)
+    expect(workspace).not.toContain('crane-loader')
+  })
+
+  it('announces loading with a text status and hides the crane from assistive technology', () => {
+    const loading = renderToStaticMarkup(createElement(ApiPageState, { loadingLabel: 'Loading catalog' }))
+    expect(loading).toContain('role="status"')
+    expect(loading).toContain('Loading catalog')
+    expect(loading).toMatch(/<svg class="crane-loader"[^>]*aria-hidden="true"/)
   })
 
   it('reports identical background failures once until the query recovers', async () => {
