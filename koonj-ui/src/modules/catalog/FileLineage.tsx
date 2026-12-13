@@ -3,6 +3,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { queryKeys } from '../../api/hooks/queries'
 import { catalogService } from '../../api/services/catalogService'
 import type { CatalogLocationDTO, FileMetadataDTO, FileMovementDTO } from '../../api/types'
+import { saveFile } from '../../shared/download'
 import { LoadingRows } from '../../shared/ui/feedback'
 import { Badge, Button, Icon, bytes, count, date, time } from '../../shared/ui/primitives'
 import { SymlinkTarget } from './SymlinkTarget'
@@ -138,13 +139,5 @@ export default function FileLineage({ file, source, locations, navigate }: {
 }
 
 export async function downloadFolderReport(connectionId: string, path: string) {
-  const blob = await catalogService.getLineageReport(connectionId, path)
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = 'folder-checksum-report.csv'
-  document.body.append(link)
-  link.click()
-  link.remove()
-  window.setTimeout(() => URL.revokeObjectURL(url), 30_000)
+  saveFile(await catalogService.getLineageReport(connectionId, path), 'folder-checksum-report.csv')
 }

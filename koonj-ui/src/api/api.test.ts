@@ -53,6 +53,27 @@ it('reads insights with the filters the server expects', async () => {
   const access = [{ connectionId: 'local-id', name: 'NAS', status: 'BULK_READ', bulkReadOn: '2026-11-20' }]
   mock.onGet('/insights/access-times', { params: { staleDays: 90 } }).reply(200, access)
   expect(await insightsService.getAccessTimes(90)).toEqual(access)
+  const scope = { connectionId: 'local-id', staleDays: 180, basis: 'ACTIVITY' } as const
+  const folders = { folders: [{ connectionId: 'local-id', path: 'shoots/2021', name: '2021', source: totals, stale: totals }], truncated: false }
+  mock.onGet('/insights/folders', { params: { ...scope, folder: 'shoots' } }).reply(200, folders)
+  expect(await insightsService.getFolders({ ...scope, folder: 'shoots' })).toEqual(folders)
+  const trend = [{ day: '2026-12-01', source: totals, stale: totals }]
+  mock.onGet('/insights/trend', { params: scope }).reply(200, trend)
+  expect(await insightsService.getTrend(scope)).toEqual(trend)
+  const filter = { connectionId: 'local-id', folder: 'shoots', minAgeDays: 180, basis: 'ACTIVITY' } as const
+  mock.onGet('/insights/files/export', { params: filter }).reply(200, 'csv')
+  expect(await insightsService.exportFiles(filter)).toBe('csv')
+})
+
+it('archives an insight by filter without sending a file list', async () => {
+  const filter = { category: 'VIDEO', minAgeDays: 180, basis: 'ACTIVITY' } as const
+  const preview = [{ connectionId: 'local-id', name: 'NAS', matching: { fileCount: 2, sizeBytes: 7000 },
+    batch: { fileCount: 2, sizeBytes: 7000 }, blocked: { fileCount: 0, sizeBytes: 0 } }]
+  mock.onGet('/insights/archive-preview', { params: { ...filter, targetConnectionId: 's3-id' } }).reply(200, preview)
+  expect(await insightsService.getArchivePreview({ ...filter, targetConnectionId: 's3-id' })).toEqual(preview)
+  const payload = { ...filter, sourceConnectionId: 'local-id', targetConnectionId: 's3-id', archiveMode: 'PURGE' } as const
+  mock.onPost('/insights/archive', payload).reply(202, job)
+  expect(await insightsService.archiveUnused(payload)).toEqual(job)
 })
 
 describe('catalog API', () => {

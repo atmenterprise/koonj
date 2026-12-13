@@ -12,7 +12,6 @@ import uk.appsthatmatter.koonj.server.repository.FileMovementRepository;
 import uk.appsthatmatter.koonj.server.repository.StorageConnectionRepository;
 
 import java.io.BufferedWriter;
-import java.io.IOException;
 import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -36,12 +35,12 @@ public class FileLineageService {
 
     public StreamingResponseBody folderReport(UUID connectionId, String path) {
         String prefix = relativePath(path) + "/";
-        String pattern = prefix.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
+        String pattern = StoragePaths.startingWith(prefix);
         String location = connections.findById(connectionId).map(StorageConnection::getName).orElse(connectionId.toString());
         long lastId = movements.latestId();
         return output -> {
             var csv = new BufferedWriter(new OutputStreamWriter(output, StandardCharsets.UTF_8));
-            row(csv, "catalog_location", "file_path", "outcome", "operation", "recorded_at_utc", "job_id",
+            Csv.row(csv, "catalog_location", "file_path", "outcome", "operation", "recorded_at_utc", "job_id",
                     "source_connection_id", "source_location", "source_path", "target_connection_id", "target_location", "target_path",
                     "symlink_reference", "source_sha256", "target_sha256", "size_bytes", "archive_removed", "error");
             csv.flush();
@@ -51,7 +50,7 @@ public class FileLineageService {
                 batch = movements.forFolder(connectionId, pattern, after, lastId, EXPORT_BATCH);
                 for (FileMovement movement : batch) {
                     boolean source = connectionId.equals(movement.getSourceConnectionId());
-                    row(csv, source ? movement.getSourceLocation() : movement.getTargetLocation(),
+                    Csv.row(csv, source ? movement.getSourceLocation() : movement.getTargetLocation(),
                             source ? movement.getSourcePath() : movement.getTargetPath(),
                             movement.getOutcome(), movement.getOperation(), movement.getRecordedAt(), movement.getJobId(),
                             movement.getSourceConnectionId(), movement.getSourceLocation(), movement.getSourcePath(),
@@ -68,7 +67,7 @@ public class FileLineageService {
             do {
                 entries = movements.withoutRecordedMovements(connectionId, pattern, afterPath, lastId, EXPORT_BATCH);
                 for (String entry : entries) {
-                    row(csv, location, entry, "NO_RECORD", null, null, null, null, null, null,
+                    Csv.row(csv, location, entry, "NO_RECORD", null, null, null, null, null, null,
                             null, null, null, null, null, null, null, null, null);
                     afterPath = entry;
                 }
@@ -81,19 +80,5 @@ public class FileLineageService {
         String normalized = StoragePaths.selection(path);
         if (normalized.isEmpty()) throw new IllegalArgumentException("A file or folder path is required");
         return normalized;
-    }
-
-    private static void row(BufferedWriter csv, Object... cells) throws IOException {
-        for (int index = 0; index < cells.length; index++) {
-            if (index > 0) csv.write(',');
-            String value = cells[index] == null ? "" : cells[index].toString();
-            String leading = value.stripLeading();
-            csv.write('"');
-            // Protect reports opened in spreadsheet software from formula-like paths or labels.
-            if (!leading.isEmpty() && "=+-@".indexOf(leading.charAt(0)) >= 0) csv.write('\'');
-            csv.write(value.replace("\"", "\"\""));
-            csv.write('"');
-        }
-        csv.write("\r\n");
     }
 }

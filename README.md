@@ -29,7 +29,7 @@
 ## Key Features
 
 - **Unified Storage Catalog & Explorer:** Scan mounted directories and object storage buckets, browse hierarchical inventories, inspect file lineage and checksums, and classify data by configurable `HOT`, `WARM`, and `COLD` temperature thresholds.
-- **Stale Data Insights:** See how much source data hasn't been read or modified for 90, 180 or 365 days, with the largest file types ranked first and a heatmap of file age by type, size or location.
+- **Stale Data Insights:** See how much source data hasn't been read or modified for 90, 180 or 365 days, with the largest file types ranked first and a heatmap of file age by type, size or location. Drill into folders, follow the trend, export the file list, and archive a whole group from the same page.
 - **Distributed Archive & Recall Workers:** PostgreSQL-backed path reservations and RabbitMQ-dispatched transfer workers with pause, stop, resume, retry, and cold-storage (Glacier) restore handling.
 - **Transparent FUSE & Samba Recall:** Linux FUSE gateway with an optional Samba sidecar (`vfs_offline`) allowing Windows File Explorer, macOS Finder, and Linux file managers to open archived files on demand without interactive re-authentication.
 - **Project Workspaces & Security:** Multi-project isolation, email invitations, Keycloak OIDC/SAML/social authentication (`KOONJ_ADMIN`, `KOONJ_OPERATOR`, `KOONJ_VIEWER`), and encrypted credential storage via AWS KMS, local wrapping keys, AWS Secrets Manager, or customer IAM role assumption.

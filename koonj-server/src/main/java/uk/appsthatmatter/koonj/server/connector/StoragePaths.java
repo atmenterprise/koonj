@@ -32,6 +32,17 @@ public final class StoragePaths {
         return path;
     }
 
+    /** A LIKE pattern, with {@code !} as its escape character, that matches paths starting with {@code prefix}. */
+    public static String startingWith(String prefix) {
+        return prefix.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
+    }
+
+    /** A pattern like {@link #startingWith} for everything below a folder, or for every path without one. */
+    public static String below(String folder) {
+        String path = folder == null ? "" : selection(folder);
+        return startingWith(path.isEmpty() ? "" : path + "/");
+    }
+
     public static String trimSlashes(String path) {
         int start = 0;
         while (start < path.length() && path.charAt(start) == '/') start++;
