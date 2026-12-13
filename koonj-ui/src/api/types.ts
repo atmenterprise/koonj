@@ -260,6 +260,36 @@ export interface CatalogParams extends PageParams {
   pathPrefix?: string
 }
 
+export const fileCategories = ['VIDEO', 'IMAGE', 'AUDIO', 'ARCHIVE', 'DATA', 'DOCUMENT', 'CODE', 'OTHER'] as const
+export type FileCategory = typeof fileCategories[number]
+export const sizeBands = ['UNDER_1_MB', 'UNDER_100_MB', 'UNDER_1_GB', 'UNDER_10_GB', 'OVER_10_GB'] as const
+export type SizeBand = typeof sizeBands[number]
+export type InsightsRows = 'TYPE' | 'SIZE' | 'LOCATION'
+export interface InsightsParams { connectionId?: string; staleDays: number }
+export interface InsightFilesParams extends PageParams {
+  connectionId?: string
+  category?: FileCategory
+  sizeBand?: SizeBand
+  minAgeDays?: number
+  maxAgeDays?: number
+}
+export interface InsightTotals { fileCount: number; sizeBytes: number }
+export interface InsightsSummaryDTO {
+  staleDays: number
+  source: InsightTotals
+  stale: InsightTotals
+  archivedCopies: InsightTotals
+  undated: InsightTotals
+  unclassifiedFiles: number
+  quickWins: { category: FileCategory; extensions: string[]; extensionCount: number; totals: InsightTotals }[]
+}
+export interface AgeBucketDTO { minDays: number; maxDays: number | null; temperature: 'HOT' | 'WARM' | 'COLD' }
+export interface InsightsHeatmapDTO {
+  staleDays: number
+  buckets: AgeBucketDTO[]
+  rows: { key: string; label: string; cells: InsightTotals[] }[]
+}
+
 export type ArchiveMode = 'COPY' | 'PURGE'
 export type TransferOperation = 'ARCHIVE' | 'RECALL' | 'SCAN'
 export type JobStatus = 'PENDING' | 'RUNNING' | 'PAUSING' | 'PAUSED' | 'STOPPING' | 'STOPPED' | 'COMPLETED' | 'PARTIAL_FAILURE' | 'FAILED'

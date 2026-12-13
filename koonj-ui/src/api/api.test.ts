@@ -10,6 +10,7 @@ import { jobHistoryKey, jobPollingInterval, queryKeys, transferJobsOptions } fro
 import { catalogTablePage, connectorLabel, isObjectStorage } from './mappers'
 import { connectorService } from './services/connectorService'
 import { catalogService } from './services/catalogService'
+import { insightsService } from './services/insightsService'
 import { connectionService } from './services/connectionService'
 import { transferService } from './services/transferService'
 import type { ArchiveRequest, FileMetadataDTO, PageResponse, RecallRequest, TransferJobDTO } from './types'
@@ -39,6 +40,16 @@ it('reads storage status without invoking the manual write probe', async () => {
   mock.onGet('/connections/local-id/status').reply(200, result)
   expect(await connectionService.getStatus('local-id')).toEqual(result)
   expect(mock.history.post).toHaveLength(0)
+})
+
+it('reads insights with the filters the server expects', async () => {
+  const totals = { fileCount: 2, sizeBytes: 7000 }
+  const heatmap = { staleDays: 90, buckets: [{ minDays: 0, maxDays: null, temperature: 'HOT' }], rows: [{ key: 'VIDEO', label: 'Video', cells: [totals] }] }
+  mock.onGet('/insights/heatmap', { params: { connectionId: 'local-id', staleDays: 90, rows: 'TYPE' } }).reply(200, heatmap)
+  expect(await insightsService.getHeatmap({ connectionId: 'local-id', staleDays: 90, rows: 'TYPE' })).toEqual(heatmap)
+  const params = { category: 'VIDEO', sizeBand: 'OVER_10_GB', minAgeDays: 180, maxAgeDays: 365, page: 0, size: 25 } as const
+  mock.onGet('/insights/files', { params }).reply(200, { content: [file], page: 0, size: 25, totalElements: 1, totalPages: 1 })
+  expect((await insightsService.getFiles(params)).content).toEqual([file])
 })
 
 describe('catalog API', () => {

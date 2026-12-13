@@ -1,0 +1,182 @@
+import { useRef, useState } from 'react'
+import { createColumnHelper, tableFeatures, useTable } from '@tanstack/react-table'
+import { useCatalogLocations, useInsightFiles, useInsightsHeatmap, useInsightsSummary } from '../../api/hooks/queries'
+import { isObjectStorage } from '../../api/mappers'
+import type { CatalogLocationDTO, FileMetadataDTO, InsightsSummaryDTO } from '../../api/types'
+import { DataTable } from '../../components/ui/data-table'
+import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from '../../components/ui/select'
+import { cn } from '../../lib/utils'
+import { ApiPageState } from '../../shared/ui/ApiPageState'
+import { LoadingRows, type Navigate } from '../../shared/ui/feedback'
+import { Card, EmptyState, PageHeader, StatStrip, linkHandler, toneSoft } from '../../shared/ui/layout'
+import { Badge, Button, Icon, bytes, count, date, percent } from '../../shared/ui/primitives'
+import { fileIcon } from '../catalog/catalogView'
+import { currency, monthlySavings, savingsRate } from '../storage/storageUsage'
+import { HeatLegend, Heatmap } from './Heatmap'
+import { ageLabel, categories, fileParams, isSelected, readView, rowChoices, sizeLabels, staleChoices, viewHref, type InsightsView } from './insightsView'
+
+const all = 'all'
+const pageSize = 25
+const features = tableFeatures({})
+const column = createColumnHelper<typeof features, FileMetadataDTO>()
+const noFiles: FileMetadataDTO[] = []
+const filesLabel = (value: number) => `${count(value)} ${value === 1 ? 'file' : 'files'}`
+
+function Choices<T extends string>({ label, options, value, onChange }: {
+  label: string; options: Record<T, string>; value: T; onChange: (value: T) => void
+}) {
+  return <div role="group" aria-label={label} className="flex gap-0.5 rounded-md border border-border bg-surface-muted p-0.5">
+    {(Object.entries(options) as [T, string][]).map(([id, text]) => <button key={id} type="button" aria-pressed={id === value}
+      onClick={() => onChange(id)} className="h-6 cursor-pointer rounded px-2 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 aria-pressed:bg-surface aria-pressed:text-foreground aria-pressed:shadow-xs">
+      {text}</button>)}
+  </div>
+}
+
+function QuickWins({ summary, view, onSelect }: {
+  summary: InsightsSummaryDTO; view: InsightsView; onSelect: (selection: InsightsView['selection']) => void
+}) {
+  return <Card title="Quick wins" flush description={`Files not modified for ${view.staleDays} days, grouped by type. Largest first.`}>
+    {summary.quickWins.length ? <ul className="divide-y divide-divider">{summary.quickWins.map(win => {
+      const { label, icon } = categories[win.category]
+      const selection = { category: win.category, minAgeDays: view.staleDays }
+      const selected = isSelected(view.selection, selection)
+      const share = percent(win.totals.sizeBytes, summary.stale.sizeBytes)
+      const more = win.extensionCount - win.extensions.length
+      return <li key={win.category} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3">
+        <span className={cn('grid size-8 shrink-0 place-items-center rounded-lg ring-1', toneSoft.blue)}><Icon name={icon} size={15} /></span>
+        <span className="grid min-w-[140px] flex-1 gap-0.5">
+          <strong className="text-[13px] font-medium">{label}</strong>
+          <span className="text-xs text-muted-foreground">{win.extensions.length
+            ? win.extensions.map(extension => '.' + extension).join(' ') + (more > 0 ? ` +${more} more` : '') : 'No recognised extension'}</span>
+        </span>
+        <span className="hidden h-1.5 w-40 overflow-hidden rounded-full bg-subtle sm:block" aria-hidden="true">
+          <span className="block h-full rounded-full bg-tone-blue-fg/70" style={{ width: `${share}%` }} /></span>
+        <span className="grid w-24 text-right"><strong className="text-[13px] font-semibold tabular-nums">{bytes(win.totals.sizeBytes)}</strong>
+          <span className="text-xs text-muted-foreground tabular-nums">{filesLabel(win.totals.fileCount)}</span></span>
+        <Button size="sm" aria-pressed={selected} aria-label={`${selected ? 'Clear' : 'Review'} ${label.toLowerCase()} files`}
+          onClick={() => onSelect(selected ? undefined : selection)}>{selected ? 'Clear' : 'Review'}</Button>
+      </li>
+    })}</ul> : <EmptyState icon="done" title="Nothing stale here">
+      No files have gone {view.staleDays} days without a change. Try a shorter period.</EmptyState>}
+  </Card>
+}
+
+function FileList({ view, locations, navigate, onClear }: {
+  view: InsightsView; locations: CatalogLocationDTO[]; navigate: Navigate; onClear: () => void
+}) {
+  const [page, setPage] = useState(0)
+  const files = useInsightFiles({ ...fileParams(view), page, size: pageSize })
+  const { selection } = view
+  const nameOf = (id: string) => locations.find(location => location.id === id)?.name ?? '—'
+  const columns = column.columns([
+    column.display({ id: 'file', header: 'File', meta: { rowHeader: true }, cell: ({ row: { original: file } }) => {
+      const href = '/explorer?' + new URLSearchParams({ endpoint: file.connectionId, entry: file.id })
+      return <a href={href} onClick={linkHandler(href, navigate)} className="group flex min-w-0 items-center gap-2.5">
+        <Icon name={fileIcon(file)} size={15} className="shrink-0 text-muted-foreground" />
+        <span className="grid min-w-0"><span className="truncate group-hover:underline group-hover:underline-offset-4">{file.fileName}</span>
+          <span className="truncate text-xs font-normal text-muted-foreground" title={file.relativePath}>{file.relativePath}</span></span>
+      </a>
+    } }),
+    column.display({ id: 'size', header: 'Size', meta: { className: 'whitespace-nowrap tabular-nums' }, cell: ({ row }) => bytes(row.original.sizeBytes) }),
+    column.display({ id: 'modified', header: 'Last modified', meta: { className: 'whitespace-nowrap' },
+      cell: ({ row }) => row.original.lastModifiedAt ? date(row.original.lastModifiedAt) : '—' }),
+    column.display({ id: 'location', header: 'Location', cell: ({ row }) => <span className="block truncate">{nameOf(row.original.connectionId)}</span> }),
+  ])
+  const table = useTable({ features, columns, data: files.data?.content ?? noFiles, getRowId: file => file.id })
+  const filters = selection ? [selection.category && categories[selection.category].label, selection.size && sizeLabels[selection.size],
+    selection.location && nameOf(selection.location), ageLabel(selection.minAgeDays, selection.maxAgeDays)].filter(Boolean) : []
+
+  return <Card title="Files" flush description={selection ? 'Files in your selection, largest first.' : 'All stale files, largest first. Select a quick win or a heatmap cell to narrow the list.'}
+    actions={selection && <>{filters.map(filter => <Badge key={filter} tone="blue">{filter}</Badge>)}
+      <Button size="sm" variant="quiet" icon="close" onClick={onClear}>Clear</Button></>}>
+    {files.isError ? <div className="flex items-center justify-between gap-3 px-5 py-4 text-[13px] text-error">
+      <span>Files could not be loaded.</span><Button size="sm" icon="retry" onClick={() => void files.refetch()}>Retry</Button></div>
+      : !files.data ? <LoadingRows label="Loading files" />
+      : !files.data.totalElements ? <EmptyState icon="search" title="No files match" />
+      : <div aria-busy={files.isPlaceholderData} className={cn(files.isPlaceholderData && 'opacity-60')}>
+        <div className="overflow-x-auto"><DataTable table={table} className="min-w-[680px] table-fixed" aria-label="Files"
+          colgroup={<colgroup><col /><col className="w-[110px]" /><col className="w-[130px]" /><col className="w-[180px]" /></colgroup>} /></div>
+        <div className="catalog-pagination">
+          <span aria-live="polite">{filesLabel(files.data.totalElements)} · Page {page + 1} of {count(files.data.totalPages)}</span>
+          {files.data.totalPages > 1 && <div className="catalog-page-actions">
+            <Button size="sm" disabled={!page} onClick={() => setPage(page - 1)}>Previous</Button>
+            <Button size="sm" disabled={page + 1 >= files.data.totalPages} onClick={() => setPage(page + 1)}>Next</Button>
+          </div>}
+        </div>
+      </div>}
+  </Card>
+}
+
+export default function InsightsPage({ query, navigate }: { query: string; navigate: Navigate }) {
+  const view = readView(query)
+  const fileList = useRef<HTMLDivElement>(null)
+  const locations = useCatalogLocations()
+  const params = { connectionId: view.source, staleDays: view.staleDays }
+  const summary = useInsightsSummary(params)
+  const heatmap = useInsightsHeatmap({ ...params, rows: view.rows })
+  const sources = (locations.data ?? []).filter(location => location.active && location.role !== 'TARGET' && !isObjectStorage(location))
+  const update = (changes: Partial<InsightsView>) => navigate(viewHref({ ...view, ...changes }), { keepScroll: true })
+  function select(selection: InsightsView['selection']) {
+    update({ selection })
+    if (selection) fileList.current?.scrollIntoView({ block: 'start',
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+  }
+
+  const queries = [locations, summary, heatmap]
+  const failure = queries.find(item => item.isError)?.error
+  const data = summary.data
+  const refreshing = summary.isPlaceholderData || heatmap.isPlaceholderData
+
+  return <>
+    <PageHeader title="Insights" description="Find files that haven’t changed in a long time and see how much space they hold. Age is based on when a file was last modified."
+      actions={<>
+        <Select value={view.source ?? all} onValueChange={source => update({ source: source === all ? undefined : source, selection: undefined })}>
+          <SelectTrigger aria-label="Source" className="w-[200px]"><SelectValue placeholder="Unknown source" /></SelectTrigger>
+          <SelectContent align="end"><SelectItem value={all}>All sources</SelectItem>{sources.length > 0 && <SelectSeparator />}
+            {sources.map(source => <SelectItem key={source.id} value={source.id}>{source.name}</SelectItem>)}</SelectContent>
+        </Select>
+        <Select value={String(view.staleDays)} onValueChange={days => update({ staleDays: Number(days), selection: undefined })}>
+          <SelectTrigger aria-label="Not modified for" className="w-[220px]"><SelectValue /></SelectTrigger>
+          <SelectContent align="end">{Object.entries(view.staleDays in staleChoices ? staleChoices
+            : { ...staleChoices, [view.staleDays]: `${view.staleDays} days` }).map(([days, label]) =>
+            <SelectItem key={days} value={days}>Not modified for {label}</SelectItem>)}</SelectContent>
+        </Select>
+      </>} />
+    {failure ? <ApiPageState loadingLabel="Loading insights" error={failure} retrying={queries.some(item => item.isError && item.isFetching)}
+      retry={() => { for (const item of queries) if (item.isError) void item.refetch() }} reset={query ? () => navigate('/insights') : undefined} />
+      : !data || !heatmap.data || !locations.data ? <ApiPageState loadingLabel="Loading insights" />
+      : !data.source.fileCount ? <Card><EmptyState icon="scan" title="No source files cataloged yet"
+        action={<Button onClick={() => navigate('/explorer')}>Open catalog</Button>}>
+        Scan a local or NAS source in the Catalog to see how old its files are.</EmptyState></Card>
+      : <div aria-busy={refreshing} className={cn('grid grid-cols-[minmax(0,1fr)] gap-6 transition-opacity', refreshing && 'opacity-60')}>
+        <StatStrip className="mb-0" label="Stale data summary" items={[
+          { id: 'stale', label: 'Stale data', value: bytes(data.stale.sizeBytes), icon: 'clock', tone: 'blue', hint: filesLabel(data.stale.fileCount) },
+          { id: 'share', label: 'Share of source data', value: `${percent(data.stale.sizeBytes, data.source.sizeBytes).toFixed(1)}%`, icon: 'drive',
+            hint: `of ${bytes(data.source.sizeBytes)} cataloged` },
+          { id: 'copies', label: 'Already archived', value: bytes(data.archivedCopies.sizeBytes), icon: 'cloud', tone: 'green',
+            hint: 'still on the source, not counted as stale' },
+          { id: 'savings', label: 'Potential saving', value: currency.format(monthlySavings(data.stale.sizeBytes)), icon: 'sparkles',
+            hint: `per month, illustrative at ${currency.format(savingsRate)}/GB` },
+        ]} />
+        {data.unclassifiedFiles > 0 && <div role="status" className="panel flex flex-wrap items-center gap-3 px-5 py-3 text-[13px]">
+          <Icon name="info" size={15} className="text-muted-foreground" />
+          <span className="flex-1">{filesLabel(data.unclassifiedFiles)} {data.unclassifiedFiles === 1 ? 'is' : 'are'} shown as Other until the source is scanned again.</span>
+          <Button size="sm" onClick={() => navigate('/explorer')}>Open catalog</Button></div>}
+        <QuickWins summary={data} view={view} onSelect={select} />
+        <Card title="Data age" description="Files with no archive copy, by time since last modified. Select a cell to list its files."
+          actions={<>
+            <Choices label="Heatmap rows" options={rowChoices} value={view.rows} onChange={rows => update({ rows, selection: undefined })} />
+            <Choices label="Heatmap values" options={{ bytes: 'Total size', files: 'File count' }} value={view.measure} onChange={measure => update({ measure })} />
+          </>}
+          footer={<><HeatLegend measure={view.measure} />
+            {data.undated.fileCount > 0 && <span>{filesLabel(data.undated.fileCount)} without a modified date not shown.</span>}</>}>
+          {heatmap.data.rows.length ? <Heatmap data={heatmap.data} view={view} onSelect={select} />
+            : <EmptyState icon="thermometer" title="No files to show">Every cataloged file already has an archive copy.</EmptyState>}
+        </Card>
+        <div ref={fileList} className="scroll-mt-20">
+          <FileList key={JSON.stringify(fileParams(view))} view={view} locations={locations.data} navigate={navigate}
+            onClear={() => select(undefined)} />
+        </div>
+      </div>}
+  </>
+}

@@ -4,7 +4,7 @@ import type { JobStatus } from '../../api/types'
 import { useActivityNotifications } from '../notifications/ActivityNotifications'
 import { Badge, Button } from './primitives'
 
-export type Navigate = (path: string) => void
+export type Navigate = (path: string, options?: { keepScroll?: boolean }) => void
 
 export function LoadingRows({ label }: { label: string }) {
   return <div className="loading-rows" role="status"><span className="sr-only">{label}</span>
