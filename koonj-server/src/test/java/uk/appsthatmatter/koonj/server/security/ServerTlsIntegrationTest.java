@@ -118,14 +118,10 @@ class ServerTlsIntegrationTest {
         }
     }
 
-    /** Returns the certificate the server presents, without checking trust. */
+    /** Returns the certificate the server presents, using default trust checks. */
     private static X509Certificate handshake(int port, String protocol) throws Exception {
         var context = SSLContext.getInstance("TLS");
-        context.init(null, new javax.net.ssl.TrustManager[] {new javax.net.ssl.X509TrustManager() {
-            @Override public void checkClientTrusted(X509Certificate[] chain, String type) { }
-            @Override public void checkServerTrusted(X509Certificate[] chain, String type) { }
-            @Override public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
-        }}, null);
+        context.init(null, null, null);
         try (var socket = (SSLSocket) context.getSocketFactory().createSocket("localhost", port)) {
             socket.setEnabledProtocols(new String[] {protocol});
             socket.startHandshake();
