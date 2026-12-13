@@ -1,7 +1,9 @@
 package uk.appsthatmatter.koonj.server.service;
 
 import org.springframework.data.jpa.domain.Specification;
+import uk.appsthatmatter.koonj.server.connector.ScannedFileInfo;
 import uk.appsthatmatter.koonj.server.entity.FileMetadata;
+import uk.appsthatmatter.koonj.server.entity.TransferPlan;
 
 import java.time.Instant;
 
@@ -15,6 +17,14 @@ public enum FileActivity {
     /** The last activity of a file, or {@code null} when it has no modification time. */
     public static Instant of(Instant modified, Instant accessed) {
         return modified != null && accessed != null && accessed.isAfter(modified) ? accessed : modified;
+    }
+
+    /** Whether a file was used after the limit. A read of Koonj's own, which {@code known} remembers, does not count. */
+    static boolean usedSince(TransferPlan.Unused unused, ScannedFileInfo found, FileMetadata known) {
+        Instant accessed = found.lastAccessedAt();
+        if (accessed != null && accessed.equals(known.getKoonjAccessedAt())) accessed = known.getLastAccessedAt();
+        Instant last = unused.modifiedOnly() ? found.lastModifiedAt() : of(found.lastModifiedAt(), accessed);
+        return last == null || last.isAfter(unused.since());
     }
 
     Specification<FileMetadata> after(Instant time) {

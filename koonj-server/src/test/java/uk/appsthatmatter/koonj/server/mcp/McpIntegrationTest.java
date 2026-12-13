@@ -112,6 +112,12 @@ class McpIntegrationTest {
                 assertThat(page.path("items")).hasSize(1);
                 assertThat(page.path("items").get(0).path("connectionId").asText()).isEqualTo(location.getId().toString());
                 assertThat(viewer.call("search_catalog_files", Map.of("limit", 51)).path("isError").asBoolean()).isTrue();
+                var stale = payload(viewer.call("find_stale_data", Map.of("staleDays", 15, "limit", 1)));
+                assertThat(stale.path("stale").path("fileCount").asInt()).isEqualTo(2);
+                assertThat(stale.path("files")).hasSize(1);
+                assertThat(stale.path("hasMore").asBoolean()).isTrue();
+                assertThat(stale.path("folders").findValuesAsText("connectionId")).containsExactly(location.getId().toString());
+                assertThat(viewer.call("find_stale_data", Map.of("folder", "shoot")).path("isError").asBoolean()).isTrue();
                 viewer.awaitHeartbeat();
                 var scan = payload(admin.call("trigger_catalog_scan", Map.of("connectionId", location.getId())));
                 assertThat(scan.path("status").asText()).isEqualTo("QUEUED");

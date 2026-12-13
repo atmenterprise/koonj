@@ -5,6 +5,7 @@ export const notificationEvents = {
   TRANSFER_FAILED: 'Transfer failed',
   QUOTA_THRESHOLD: 'Quota threshold',
   LICENSE_ALERT: 'License alert',
+  STALE_DATA: 'Stale data',
 } as const
 
 export type NotificationEvent = keyof typeof notificationEvents

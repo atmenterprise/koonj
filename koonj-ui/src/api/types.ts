@@ -269,14 +269,21 @@ export type SizeBand = typeof sizeBands[number]
 export type InsightsRows = 'TYPE' | 'SIZE' | 'LOCATION'
 /** What a file's age is measured from: its last read or change, or only its last change. */
 export type FileActivity = 'ACTIVITY' | 'MODIFIED'
-export interface InsightsParams { connectionId?: string; staleDays: number; basis: FileActivity }
+export interface InsightsParams { connectionId?: string; folder?: string; staleDays: number; basis: FileActivity }
 export interface InsightFilesParams extends PageParams {
   connectionId?: string
+  /** Only files below this folder. */
+  folder?: string
   category?: FileCategory
   sizeBand?: SizeBand
   minAgeDays?: number
   maxAgeDays?: number
   basis: FileActivity
+}
+export type InsightFilter = Omit<InsightFilesParams, 'page' | 'size' | 'minAgeDays'> & { minAgeDays: number }
+export type ArchivePreviewParams = InsightFilter & { targetConnectionId?: string }
+export type ArchiveUnusedRequest = Omit<InsightFilter, 'connectionId'> & {
+  sourceConnectionId: string; targetConnectionId: string; storageClass?: string; archiveMode?: ArchiveMode
 }
 export interface InsightTotals { fileCount: number; sizeBytes: number }
 export interface InsightsSummaryDTO {
@@ -297,6 +304,27 @@ export interface AccessTimesDTO {
   /** A UTC date, for BULK_READ. */
   bulkReadOn: string | null
 }
+/** What archiving the matching files of one source would do. */
+export interface ArchivePreviewDTO {
+  connectionId: string
+  name: string
+  matching: InsightTotals
+  /** The files the next job would take, largest first. */
+  batch: InsightTotals
+  /** Files left out because the destination holds their path for another source. */
+  blocked: InsightTotals
+}
+export interface InsightFolderDTO {
+  connectionId: string
+  /** Empty for a whole source, or null for the files directly in the listed folder. */
+  path: string | null
+  name: string | null
+  source: InsightTotals
+  stale: InsightTotals
+}
+export interface InsightFoldersDTO { folders: InsightFolderDTO[]; truncated: boolean }
+/** Totals recorded on one UTC day. */
+export interface TrendPointDTO { day: string; source: InsightTotals; stale: InsightTotals }
 export interface AgeBucketDTO { minDays: number; maxDays: number | null; temperature: 'HOT' | 'WARM' | 'COLD' }
 export interface InsightsHeatmapDTO {
   staleDays: number

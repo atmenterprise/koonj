@@ -110,20 +110,7 @@ public class CatalogScanService {
                     files.save(file);
                     continue;
                 }
-                boolean changed = file.getEntryType() != found.entryType() || file.getSizeBytes() != found.sizeBytes()
-                        || !Objects.equals(file.getLastModifiedAt(), found.lastModifiedAt())
-                        || !Objects.equals(file.getSymlinkTarget(), found.symlinkTarget());
-                if (changed) {
-                    file.setChecksumSha256(null);
-                    file.setErrorMessage(null);
-                    if (found.entryType() != EntryType.SYMLINK
-                            || !Objects.equals(file.getSymlinkTarget(), found.symlinkTarget())) {
-                        file.setArchivedAt(null);
-                        file.setTargetConnection(null);
-                        file.setS3Key(null);
-                        file.setS3StorageClass(null);
-                    }
-                }
+                boolean changed = forgetChanged(file, found);
                 if (connector.archiveTarget()) {
                     if (found.entryType() == EntryType.FILE) objects.add(found.relativePath());
                     file.setStorageState(StorageState.ARCHIVED);
@@ -147,6 +134,36 @@ public class CatalogScanService {
             if (connector.archiveTarget()) clearMissingArchiveCopies(source.getId(), key -> !objects.contains(key));
         });
         jobs.scanned(job, discovered.size(), Math.toIntExact(discovered.stream().filter(item -> item.entryType() == EntryType.FILE).count()));
+    }
+
+    /** Clears what Koonj knew about a file's content and archive copy when the file has changed. */
+    private static boolean forgetChanged(FileMetadata file, ScannedFileInfo found) {
+        boolean changed = file.getEntryType() != found.entryType() || file.getSizeBytes() != found.sizeBytes()
+                || !Objects.equals(file.getLastModifiedAt(), found.lastModifiedAt())
+                || !Objects.equals(file.getSymlinkTarget(), found.symlinkTarget());
+        if (changed) {
+            file.setChecksumSha256(null);
+            file.setErrorMessage(null);
+            if (found.entryType() != EntryType.SYMLINK
+                    || !Objects.equals(file.getSymlinkTarget(), found.symlinkTarget())) {
+                file.setArchivedAt(null);
+                file.setTargetConnection(null);
+                file.setS3Key(null);
+                file.setS3StorageClass(null);
+            }
+        }
+        return changed;
+    }
+
+    /** Updates one regular file of a mounted source, as a scan would. Returns whether its times were out of date. */
+    boolean refresh(FileMetadata file, ScannedFileInfo found) {
+        Instant accessed = file.getLastAccessedAt();
+        boolean changed = forgetChanged(file, found);
+        if (changed) file.setStorageState(StorageState.LOCAL_ONLY);
+        updatePhysical(file, found);
+        recordAccess(file, found);
+        files.save(file);
+        return changed || !Objects.equals(accessed, file.getLastAccessedAt());
     }
 
     void clearMissingArchiveCopies(UUID bucketId, Predicate<String> missing) {
@@ -242,7 +259,7 @@ public class CatalogScanService {
         if (prefix != null) {
             String normalized = StoragePaths.selection(prefix);
             if (!normalized.isEmpty() && prefix.endsWith("/")) normalized += "/";
-            String value = normalized.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
+            String value = StoragePaths.startingWith(normalized);
             filter = filter.and((root, query, cb) -> cb.like(root.get("relativePath"), value, '!'));
         }
         if (activeAfter != null) filter = filter.and(FileActivity.ACTIVITY.after(activeAfter));

@@ -23,7 +23,12 @@ public class NotificationRule {
         public int failures() { return failureCount == null ? 1 : failureCount; }
         public int percent() { return warningPercent == null ? 80 : warningPercent; }
         public int days() { return expiryWarningDays == null ? 30 : expiryWarningDays; }
-        public int cooldown() { return cooldownMinutes == null ? 60 : cooldownMinutes; }
+        public boolean matchesStale(long size) { return size >= (bytes == null ? 1_000_000_000_000L : bytes); }
+        /** Stale data changes slowly, so it is reported weekly unless the rule says otherwise. */
+        public int cooldown(NotificationEvent.Type type) {
+            if (cooldownMinutes != null) return cooldownMinutes;
+            return type == NotificationEvent.Type.STALE_DATA ? 7 * 24 * 60 : 60;
+        }
     }
 
     @Id @GeneratedValue
