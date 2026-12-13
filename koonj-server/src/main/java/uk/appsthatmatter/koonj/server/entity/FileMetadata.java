@@ -27,6 +27,9 @@ public class FileMetadata {
     private String relativePath;
     @Column(nullable = false, columnDefinition = "text")
     private String fileName;
+    /** Lower-case file extension, empty when the name has none, or {@code null} until the file is next scanned. */
+    @Column(length = 16)
+    private String extension;
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 16)
     @ColumnDefault("'FILE'")

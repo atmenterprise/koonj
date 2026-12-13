@@ -15,6 +15,7 @@ import { Button, Icon, Progress, bytes, count, date, percent, relativeTime, time
 import { useCatalogFavorites } from '../catalog/catalogFavorites'
 import { summarizeUsage } from '../storage/storageUsage'
 import { QuickAccess } from './QuickAccess'
+import { StaleDataCard } from './StaleDataCard'
 
 const operationStyle = {
   ARCHIVE: { icon: 'upload', tone: 'yellow' },
@@ -226,6 +227,7 @@ function Overview({ navigate, projectId, canBrowse, canViewActivity, canViewStor
     ]} />
     <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(300px,360px)]">
       <div className="grid min-w-0 gap-6">
+        {canBrowse && <StaleDataCard navigate={navigate} />}
         {canViewActivity && <ActivityFeed jobs={jobs.data ?? []} nameOf={nameOf} navigate={navigate} />}
         {canBrowse && <QuickAccess navigate={navigate} />}
       </div>

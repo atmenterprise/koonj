@@ -13,6 +13,7 @@ import uk.appsthatmatter.koonj.server.entity.*;
 import uk.appsthatmatter.koonj.server.security.Permission;
 import uk.appsthatmatter.koonj.server.security.RolePermissions;
 import uk.appsthatmatter.koonj.server.service.*;
+import uk.appsthatmatter.koonj.server.service.TemperaturePolicyService.Temperature;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -48,8 +49,6 @@ public class McpTools {
     private final RolePermissions permissions;
     private final ConnectorAdministration connectorAdministration;
     private final Map<String, Tool> tools = new LinkedHashMap<>();
-
-    private enum Temperature { HOT, WARM, COLD }
 
     private interface Handler {
         Object call(McpArguments arguments, Set<Permission> grants);

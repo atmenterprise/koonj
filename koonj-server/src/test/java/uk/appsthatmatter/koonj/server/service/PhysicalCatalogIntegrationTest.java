@@ -663,6 +663,102 @@ class PhysicalCatalogIntegrationTest {
     }
 
     @Test
+    void insightsTotalStaleFilesByTypeSizeAndLocationWithinTheProject() throws Exception {
+        String operator = token("insights-operator", "KOONJ_OPERATOR");
+        String outsider = token("insights-outsider", "KOONJ_OPERATOR");
+        String pending = token("insights-pending");
+        String project = firstProject(operator);
+        String other = firstProject(outsider);
+        firstProject(pending);
+        source.setProjectId(UUID.fromString(project));
+        bucket.setProjectId(UUID.fromString(project));
+        connections.saveAllAndFlush(List.of(source, bucket));
+
+        agedFile("shoot/take.MOV", 5_000, 400);
+        agedFile("shoot/cut.mp4", 2_000, 200);
+        agedFile("photo.raw", 1_500_000, 190);
+        agedFile("README", 10, 200);
+        agedFile("new.mov", 700, 1);
+        // Either side of the 180 day boundary. A minute of slack keeps the test independent of its own duration.
+        Instant boundary = Instant.now().minus(180, ChronoUnit.DAYS);
+        Files.setLastModifiedTime(agedFile("edge-old.zip", 40, 0), FileTime.from(boundary.minusSeconds(60)));
+        Files.setLastModifiedTime(agedFile("edge-new.zip", 30, 0), FileTime.from(boundary.plusSeconds(600)));
+        agedFile("copied.zip", 900, 300);
+        Files.createSymbolicLink(root.resolve("old-link.mov"), Path.of("missing"));
+        s3.put("bucket-only.mov", new byte[]{1, 2, 3});
+        ProjectScope.run(UUID.fromString(project), () -> {
+            completed(catalog.submit(source.getId()));
+            completed(catalog.submit(bucket.getId()));
+        });
+        var copied = files.findByConnectionIdAndRelativePath(source.getId(), "copied.zip").orElseThrow();
+        assertThat(copied.getExtension()).isEqualTo("zip");
+        copied.setStorageState(StorageState.ARCHIVED_COPY);
+        files.saveAndFlush(copied);
+
+        request(get("/api/v1/insights/summary"), operator, project).andExpect(status().isOk())
+                .andExpect(jsonPath("$.staleDays").value(180))
+                .andExpect(jsonPath("$.source.fileCount").value(8))
+                .andExpect(jsonPath("$.stale.fileCount").value(5))
+                .andExpect(jsonPath("$.stale.sizeBytes").value(1_507_050))
+                .andExpect(jsonPath("$.archivedCopies.sizeBytes").value(900))
+                .andExpect(jsonPath("$.unclassifiedFiles").value(0))
+                .andExpect(jsonPath("$.quickWins[*].category").value(org.hamcrest.Matchers.contains("IMAGE", "VIDEO", "ARCHIVE", "OTHER")))
+                .andExpect(jsonPath("$.quickWins[1].extensions").value(org.hamcrest.Matchers.contains("mov", "mp4")))
+                .andExpect(jsonPath("$.quickWins[1].totals.sizeBytes").value(7_000))
+                .andExpect(jsonPath("$.quickWins[3].extensions").isEmpty());
+        request(get("/api/v1/insights/summary").param("staleDays", "365"), operator, project)
+                .andExpect(jsonPath("$.stale.sizeBytes").value(5_000));
+
+        // Buckets: 0, 15, 30, 90, 180, 365 days.
+        request(get("/api/v1/insights/heatmap"), operator, project).andExpect(status().isOk())
+                .andExpect(jsonPath("$.buckets[*].minDays").value(org.hamcrest.Matchers.contains(0, 15, 30, 90, 180, 365)))
+                .andExpect(jsonPath("$.buckets[*].temperature").value(
+                        org.hamcrest.Matchers.contains("HOT", "WARM", "COLD", "COLD", "COLD", "COLD")))
+                .andExpect(jsonPath("$.rows[*].key").value(org.hamcrest.Matchers.contains("VIDEO", "IMAGE", "ARCHIVE", "OTHER")))
+                .andExpect(jsonPath("$.rows[0].cells[*].sizeBytes").value(org.hamcrest.Matchers.contains(700, 0, 0, 0, 2_000, 5_000)))
+                .andExpect(jsonPath("$.rows[2].cells[*].sizeBytes").value(org.hamcrest.Matchers.contains(0, 0, 0, 30, 40, 0)));
+        request(get("/api/v1/insights/heatmap").param("rows", "SIZE").param("staleDays", "120"), operator, project)
+                .andExpect(jsonPath("$.buckets.length()").value(7))
+                .andExpect(jsonPath("$.rows[*].key").value(org.hamcrest.Matchers.contains("UNDER_1_MB", "UNDER_100_MB")));
+        request(get("/api/v1/insights/heatmap").param("rows", "LOCATION"), operator, project)
+                .andExpect(jsonPath("$.rows[*].label").value(org.hamcrest.Matchers.contains(source.getName())));
+
+        request(get("/api/v1/insights/files").param("minAgeDays", "180"), operator, project).andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(5))
+                .andExpect(jsonPath("$.content[0].relativePath").value("photo.raw"));
+        request(get("/api/v1/insights/files").param("category", "VIDEO").param("minAgeDays", "180").param("maxAgeDays", "365"),
+                operator, project).andExpect(jsonPath("$.content[*].relativePath").value(org.hamcrest.Matchers.contains("shoot/cut.mp4")));
+        request(get("/api/v1/insights/files").param("category", "OTHER"), operator, project)
+                .andExpect(jsonPath("$.content[*].relativePath").value(org.hamcrest.Matchers.contains("README")));
+        request(get("/api/v1/insights/files").param("sizeBand", "UNDER_100_MB"), operator, project)
+                .andExpect(jsonPath("$.totalElements").value(1));
+
+        for (String view : List.of("summary", "heatmap", "files")) {
+            request(get("/api/v1/insights/" + view).param("connectionId", source.getId().toString()), outsider, other)
+                    .andExpect(status().isNotFound());
+            request(get("/api/v1/insights/" + view), operator, other).andExpect(status().isForbidden());
+            request(get("/api/v1/insights/" + view), pending, null).andExpect(status().isForbidden());
+        }
+        request(get("/api/v1/insights/summary"), outsider, other).andExpect(jsonPath("$.source.fileCount").value(0));
+        request(get("/api/v1/insights/files"), outsider, other).andExpect(jsonPath("$.totalElements").value(0));
+        request(get("/api/v1/insights/summary").param("staleDays", "0"), operator, project).andExpect(status().isBadRequest());
+
+        // Entries cataloged before extensions were recorded count as other files until the next scan.
+        jdbc.update("update file_metadata set extension=null where source_connection_id=? and relative_path=?", source.getId(), "photo.raw");
+        request(get("/api/v1/insights/summary"), operator, project).andExpect(jsonPath("$.unclassifiedFiles").value(1))
+                .andExpect(jsonPath("$.quickWins[0].category").value("OTHER"));
+        ProjectScope.run(UUID.fromString(project), () -> completed(catalog.submit(source.getId())));
+        request(get("/api/v1/insights/summary"), operator, project).andExpect(jsonPath("$.unclassifiedFiles").value(0));
+    }
+
+    private Path agedFile(String path, int size, int days) throws IOException {
+        Path file = root.resolve(path);
+        Files.createDirectories(file.getParent());
+        Files.write(file, new byte[size]);
+        return Files.setLastModifiedTime(file, FileTime.from(Instant.now().minus(days, ChronoUnit.DAYS)));
+    }
+
+    @Test
     void keepsFavoritesPrivateAndCleansThemUpWhenTheirConnectionIsDeleted() {
         var folder = CatalogMetadataWriteRequest.Scope.FOLDER;
         var file = CatalogMetadataWriteRequest.Scope.FILE;

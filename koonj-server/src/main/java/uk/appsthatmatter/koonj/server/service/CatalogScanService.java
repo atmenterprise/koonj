@@ -189,6 +189,7 @@ public class CatalogScanService {
         file.setSymlinkTarget(found.symlinkTarget());
         file.setSizeBytes(found.sizeBytes());
         file.setLastModifiedAt(found.lastModifiedAt());
+        file.setExtension(found.entryType() == EntryType.FILE ? FileCategory.extensionOf(file.getFileName()) : null);
     }
 
     public FileResponse get(UUID id) {
