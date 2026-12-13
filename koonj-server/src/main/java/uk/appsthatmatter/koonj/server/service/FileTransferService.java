@@ -531,6 +531,8 @@ public class FileTransferService {
 
         FileMetadata local = catalog.entry(mounted, path);
         CatalogScanService.updatePhysical(local, found);
+        // Seen before the archive reads the file, so this is still someone else's access.
+        CatalogScanService.recordAccess(local, found);
         local.setStorageState(StorageState.ARCHIVING);
         local.setErrorMessage(null);
         files.save(local);
@@ -593,7 +595,7 @@ public class FileTransferService {
             } else {
                 ScannedFileInfo physical = exact(source, mounted, path).filter(item -> item.entryType() == EntryType.FILE)
                         .orElseThrow(() -> new IOException("Source file disappeared during archive"));
-                if (!Objects.equals(physical, found)) throw new IOException("Source changed during archive");
+                if (!physical.samePhysical(found)) throw new IOException("Source changed during archive");
                 recordArchive(local, bucket, object, physical, checksum, mode, movement);
             }
         } catch (IOException | RuntimeException failure) {
@@ -633,6 +635,7 @@ public class FileTransferService {
             files.save(target);
 
             CatalogScanService.updatePhysical(local, physicalSource);
+            CatalogScanService.recordOwnRead(local, physicalSource);
             local.setTargetConnection(bucket);
             local.setS3Key(object.relativePath());
             local.setS3StorageClass(object.storageClass());
@@ -701,6 +704,7 @@ public class FileTransferService {
                         transaction.executeWithoutResult(status -> {
                             FileMetadata file = catalog.entry(mounted, path);
                             CatalogScanService.updatePhysical(file, restored);
+                            CatalogScanService.recordAccess(file, restored);
                             file.setStorageState(StorageState.LOCAL_ONLY);
                             file.setErrorMessage(null);
                             file.setChecksumSha256(checksum);
@@ -751,6 +755,7 @@ public class FileTransferService {
             if (file.getEntryType() != EntryType.SYMLINK
                     || !Objects.equals(file.getSymlinkTarget(), physical.get().symlinkTarget())) {
                 CatalogScanService.updatePhysical(file, physical.get());
+                CatalogScanService.recordOwnRead(file, physical.get());
             }
             file.setStorageState(StorageState.FAILED);
             file.setErrorMessage(StorageErrors.describe(failure));

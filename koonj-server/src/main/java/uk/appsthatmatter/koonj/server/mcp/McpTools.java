@@ -97,7 +97,7 @@ public class McpTools {
                         + "Provide connectionId to probe only that location.", STORAGE_VIEW,
                 (args, grants) -> storageStatus(args.uuid("connectionId")), uuid("connectionId", false));
         tool("search_catalog_files", "Search catalog entries by location, literal path prefix and project temperature policy "
-                        + "(HOT, WARM, COLD based on last modification). Page numbers start at zero.", CATALOG_VIEW,
+                        + "(HOT, WARM, COLD based on when a file was last read or modified). Page numbers start at zero.", CATALOG_VIEW,
                 (args, grants) -> search(args), uuid("connectionId", false), choices("storageState", "HOT", "WARM", "COLD"),
                 text("pathPrefix", false, 2048), PAGE, LIMIT);
         tool("get_file_details", "Read file size, SHA-256, storage locations, archive state and tags.", CATALOG_VIEW,
@@ -198,14 +198,14 @@ public class McpTools {
                 PageRequest.of(args.integer("page", 0), args.integer("limit", 20), Sort.by("relativePath", "id")));
         return new CatalogPage(page.content().stream().map(file -> new CatalogItem(file.id(), file.connectionId(),
                 shorten(file.relativePath(), 512), file.entryType(), file.sizeBytes(), file.storageState(),
-                temperature(file.lastModifiedAt(), hot, cold))).toList(), page.page(), page.totalElements(),
+                temperature(FileActivity.of(file.lastModifiedAt(), file.lastAccessedAt()), hot, cold))).toList(), page.page(), page.totalElements(),
                 page.page() + 1 < page.totalPages());
     }
 
-    private static Temperature temperature(Instant modified, Instant hot, Instant cold) {
-        if (modified == null) return null;
-        if (modified.isAfter(hot)) return Temperature.HOT;
-        return modified.isAfter(cold) ? Temperature.WARM : Temperature.COLD;
+    private static Temperature temperature(Instant active, Instant hot, Instant cold) {
+        if (active == null) return null;
+        if (active.isAfter(hot)) return Temperature.HOT;
+        return active.isAfter(cold) ? Temperature.WARM : Temperature.COLD;
     }
 
     private Object details(UUID id) {

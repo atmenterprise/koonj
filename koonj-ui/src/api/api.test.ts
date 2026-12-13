@@ -18,7 +18,7 @@ import type { ArchiveRequest, FileMetadataDTO, PageResponse, RecallRequest, Tran
 const file: FileMetadataDTO = {
   id: 'file-id', connectionId: 'local-id', entryType: 'FILE', symlinkTarget: null, targetConnectionId: null, relativePath: 'docs/report.txt',
   fileName: 'report.txt', sizeBytes: 1200, checksumSha256: null, storageState: 'LOCAL_ONLY', s3Key: null,
-  s3StorageClass: 'STANDARD', lastModifiedAt: '2026-11-20T16:00:00Z', archivedAt: null, errorMessage: null,
+  s3StorageClass: 'STANDARD', lastModifiedAt: '2026-11-20T16:00:00Z', lastAccessedAt: null, archivedAt: null, errorMessage: null,
 }
 const job: TransferJobDTO = {
   id: 'job-id', operation: 'ARCHIVE', status: 'PENDING', sourceConnectionId: 'local-id', targetConnectionId: 's3-id',
@@ -45,11 +45,14 @@ it('reads storage status without invoking the manual write probe', async () => {
 it('reads insights with the filters the server expects', async () => {
   const totals = { fileCount: 2, sizeBytes: 7000 }
   const heatmap = { staleDays: 90, buckets: [{ minDays: 0, maxDays: null, temperature: 'HOT' }], rows: [{ key: 'VIDEO', label: 'Video', cells: [totals] }] }
-  mock.onGet('/insights/heatmap', { params: { connectionId: 'local-id', staleDays: 90, rows: 'TYPE' } }).reply(200, heatmap)
-  expect(await insightsService.getHeatmap({ connectionId: 'local-id', staleDays: 90, rows: 'TYPE' })).toEqual(heatmap)
-  const params = { category: 'VIDEO', sizeBand: 'OVER_10_GB', minAgeDays: 180, maxAgeDays: 365, page: 0, size: 25 } as const
+  mock.onGet('/insights/heatmap', { params: { connectionId: 'local-id', staleDays: 90, basis: 'ACTIVITY', rows: 'TYPE' } }).reply(200, heatmap)
+  expect(await insightsService.getHeatmap({ connectionId: 'local-id', staleDays: 90, basis: 'ACTIVITY', rows: 'TYPE' })).toEqual(heatmap)
+  const params = { category: 'VIDEO', sizeBand: 'OVER_10_GB', minAgeDays: 180, maxAgeDays: 365, basis: 'MODIFIED', page: 0, size: 25 } as const
   mock.onGet('/insights/files', { params }).reply(200, { content: [file], page: 0, size: 25, totalElements: 1, totalPages: 1 })
   expect((await insightsService.getFiles(params)).content).toEqual([file])
+  const access = [{ connectionId: 'local-id', name: 'NAS', status: 'BULK_READ', bulkReadOn: '2026-11-20' }]
+  mock.onGet('/insights/access-times', { params: { staleDays: 90 } }).reply(200, access)
+  expect(await insightsService.getAccessTimes(90)).toEqual(access)
 })
 
 describe('catalog API', () => {
