@@ -882,23 +882,25 @@
 
   .loading-rows { display: grid; gap: 8px; padding: 14px; }
   .loading-rows > div { height: 28px; border-radius: 6px; background: linear-gradient(90deg, var(--subtle) 25%, var(--surface-muted) 50%, var(--subtle) 75%); background-size: 200% 100%; animation: koonj-shimmer 1.4s ease-in-out infinite; }
-  /* The crane loader keeps the logo colors in every theme. Wings scale across the line where they join the back (-28deg). */
-  .crane-loader { display: block; flex: 0 0 auto; overflow: hidden; border-radius: 21.9%; }
+  /* The cranes keep the logo yellow as plumage in every theme. Wings scale across the line where they join the back (-28deg). */
+  .crane-loader { --crane-limb: var(--logo-ink); display: block; width: 100%; max-width: 340px; height: auto; overflow: visible; }
+  /* Legs, beak and crest sit directly on the page, so they need a light color on dark surfaces. */
+  [data-theme='dark'] .crane-loader { --crane-limb: var(--logo-tile); }
   .crane-loader * { transform-box: view-box; }
-  .crane-tile { fill: var(--logo-tile); }
-  .crane-solid { fill: var(--logo-ink); }
+  .crane-solid { fill: var(--crane-limb); }
   .crane-shape, .crane-line, .crane-wing-far { fill: var(--logo-tile); stroke: var(--logo-ink); stroke-width: 34; stroke-linecap: round; stroke-linejoin: round; }
-  .crane-line { fill: none; }
+  .crane-line { fill: none; stroke: var(--crane-limb); }
   .crane-feather { fill: none; stroke: var(--logo-ink); stroke-width: 20; stroke-linecap: round; }
   .crane-edge { fill: none; stroke: var(--logo-ink); stroke-width: 8; }
   .crane-pulse { fill: none; stroke: #fff; stroke-width: 14; stroke-linecap: round; stroke-dasharray: .22 2; stroke-dashoffset: .3; animation: crane-pulse 1.6s linear infinite; }
-  .crane-node { fill: var(--logo-tile); stroke: var(--logo-ink); stroke-width: 9; animation: crane-node 1.6s ease-out infinite; }
-  .crane-bird { animation: crane-bob 1.6s ease-in-out infinite; }
-  .crane-wing { transform-origin: 515px 500px; animation: crane-flap 1.6s infinite; }
-  .crane-wing-far { stroke: color-mix(in srgb, var(--logo-ink) 50%, var(--logo-tile)); animation-delay: -1.52s; }
-  .crane-legs { transform-origin: 450px 670px; animation: crane-legs 1.6s ease-in-out infinite; }
-  .crane-packet { opacity: 0; animation: crane-packet 2.68s linear infinite; }
-  .crane-trail { stroke: var(--logo-ink); stroke-width: 8; stroke-linecap: round; opacity: .45; }
+  .crane-node { fill: var(--logo-tile); stroke: var(--logo-ink); stroke-width: 9; }
+  .crane-lead .crane-node { animation: crane-node 1.6s ease-out infinite; }
+  .crane-bird { animation: crane-bob 1.6s var(--beat) ease-in-out infinite; }
+  .crane-wing { transform-origin: 515px 500px; animation: crane-flap 1.6s var(--beat) infinite; }
+  .crane-wing-far { stroke: color-mix(in srgb, var(--logo-ink) 50%, var(--logo-tile)); animation-delay: calc(var(--beat) - 1.52s); }
+  .crane-legs { transform-origin: 450px 670px; animation: crane-legs 1.6s var(--beat) ease-in-out infinite; }
+  .crane-flock { animation: crane-rise .8s ease-out; }
+  .crane-cloud { fill: var(--subtle); stroke: var(--border); stroke-width: 1.5; stroke-linejoin: round; animation: crane-cloud 7s linear infinite; }
   @keyframes crane-flap {
     0%, 100% { animation-timing-function: ease-in; transform: rotate(-28deg) skewX(0deg) scaleY(1) rotate(28deg); }
     25% { animation-timing-function: ease-out; transform: rotate(-28deg) skewX(-14deg) scaleY(.3) rotate(28deg); }
@@ -909,7 +911,8 @@
   @keyframes crane-legs { 0%, 100% { transform: rotate(0deg); } 50% { transform: rotate(5deg); } }
   @keyframes crane-pulse { to { stroke-dashoffset: -1.1; } }
   @keyframes crane-node { 0%, 45%, 100% { fill: var(--logo-tile); } 12% { fill: #fff; } }
-  @keyframes crane-packet { 0% { opacity: 0; transform: translateX(1040px); } 20%, 75% { opacity: .7; } 100% { opacity: 0; transform: translateX(-180px); } }
+  @keyframes crane-rise { from { opacity: 0; transform: translate(-48px, 36px); } }
+  @keyframes crane-cloud { 0% { opacity: 0; transform: translate(70px, -52px); } 25%, 75% { opacity: 1; } 100% { opacity: 0; transform: translate(-70px, 52px); } }
   @keyframes koonj-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 
 

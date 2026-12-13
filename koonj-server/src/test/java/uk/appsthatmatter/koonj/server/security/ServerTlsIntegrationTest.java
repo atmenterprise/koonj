@@ -73,16 +73,16 @@ class ServerTlsIntegrationTest {
             assertThat(get(first, base + "/unknown").statusCode()).isIn(401, 403);
             assertThat(get(first, base + "/actuator/health").headers().firstValue("Strict-Transport-Security")).isEmpty();
         }
-        assertThatThrownBy(() -> handshake(httpsPort, "TLSv1.1")).isInstanceOf(SSLHandshakeException.class);
-        assertThat(handshake(httpsPort, "TLSv1.2")).isEqualTo(first.certificate);
+        assertThatThrownBy(() -> handshake(httpsPort, "TLSv1.1", first)).isInstanceOf(SSLHandshakeException.class);
+        assertThat(handshake(httpsPort, "TLSv1.2", first)).isEqualTo(first.certificate);
 
         // A half-finished renewal keeps the old certificate.
         var renewed = Pair.create(directory, "EC");
         Files.writeString(directory.resolve("tls.crt"), renewed.certificatePem());
         Thread.sleep(500);
-        assertThat(handshake(httpsPort, "TLSv1.3")).isEqualTo(first.certificate);
+        assertThat(handshake(httpsPort, "TLSv1.3", first, renewed)).isEqualTo(first.certificate);
         Files.writeString(directory.resolve("tls.key"), renewed.keyPem());
-        while (!handshake(httpsPort, "TLSv1.3").equals(renewed.certificate)) Thread.sleep(50);
+        while (!handshake(httpsPort, "TLSv1.3", first, renewed).equals(renewed.certificate)) Thread.sleep(50);
         assertThat(get(renewed, "https://localhost:" + httpsPort + "/actuator/health").statusCode()).isEqualTo(200);
     }
 
@@ -113,20 +113,30 @@ class ServerTlsIntegrationTest {
     private static HttpResponse<String> get(Pair trusted, String url, String... headers) throws Exception {
         var request = HttpRequest.newBuilder(URI.create(url));
         if (headers.length > 0) request.headers(headers);
-        try (var client = HttpClient.newBuilder().sslContext(trusted.context()).build()) {
+        try (var client = HttpClient.newBuilder().sslContext(trusting(trusted)).build()) {
             return client.send(request.build(), HttpResponse.BodyHandlers.ofString());
         }
     }
 
-    /** Returns the certificate the server presents, using default trust checks. */
-    private static X509Certificate handshake(int port, String protocol) throws Exception {
-        var context = SSLContext.getInstance("TLS");
-        context.init(null, null, null);
-        try (var socket = (SSLSocket) context.getSocketFactory().createSocket("localhost", port)) {
+    /** Returns the certificate the server presents, which must be one of the trusted ones. */
+    private static X509Certificate handshake(int port, String protocol, Pair... trusted) throws Exception {
+        try (var socket = (SSLSocket) trusting(trusted).getSocketFactory().createSocket("localhost", port)) {
             socket.setEnabledProtocols(new String[] {protocol});
             socket.startHandshake();
             return (X509Certificate) socket.getSession().getPeerCertificates()[0];
         }
+    }
+
+    /** Trusts only the given self-signed certificates. */
+    private static SSLContext trusting(Pair... trusted) throws Exception {
+        var trust = KeyStore.getInstance("PKCS12");
+        trust.load(null, null);
+        for (int i = 0; i < trusted.length; i++) trust.setCertificateEntry("tls" + i, trusted[i].certificate);
+        var managers = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        managers.init(trust);
+        var context = SSLContext.getInstance("TLS");
+        context.init(null, managers.getTrustManagers(), null);
+        return context;
     }
 
     private record Pair(X509Certificate certificate, byte[] key) {
@@ -153,17 +163,6 @@ class ServerTlsIntegrationTest {
         private static String pem(String label, byte[] content) {
             return "-----BEGIN " + label + "-----\n" + Base64.getMimeEncoder(64, new byte[] {'\n'}).encodeToString(content)
                     + "\n-----END " + label + "-----\n";
-        }
-
-        SSLContext context() throws Exception {
-            var trust = KeyStore.getInstance("PKCS12");
-            trust.load(null, null);
-            trust.setCertificateEntry("tls", certificate);
-            var managers = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-            managers.init(trust);
-            var context = SSLContext.getInstance("TLS");
-            context.init(null, managers.getTrustManagers(), null);
-            return context;
         }
     }
 }

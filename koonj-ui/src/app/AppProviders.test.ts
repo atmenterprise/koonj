@@ -33,6 +33,16 @@ describe('workspace request notifications', () => {
     expect(loading).toMatch(/<svg class="crane-loader"[^>]*aria-hidden="true"/)
   })
 
+  it('shows one lead crane with four smaller followers', () => {
+    const loading = renderToStaticMarkup(createElement(ApiPageState, { loadingLabel: 'Loading catalog' }))
+    const scales = (name: string) => [...loading.matchAll(new RegExp(`<g class="${name}" transform="[^"]*scale\\(([\\d.]+)\\)"`, 'g'))]
+      .map(match => Number(match[1]))
+    const [lead, ...otherLeads] = scales('crane crane-lead')
+    expect(otherLeads).toHaveLength(0)
+    expect(scales('crane')).toHaveLength(4)
+    expect(Math.max(...scales('crane'))).toBeLessThan(lead)
+  })
+
   it('reports identical background failures once until the query recovers', async () => {
     const notify = vi.fn()
     const client = createQueryClient(notify)

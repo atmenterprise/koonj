@@ -16,7 +16,7 @@ export function ApiPageState(props: ApiPageStateProps) {
   const error = props.error
   return <section className="grid min-h-[min(420px,60vh)] w-full place-items-center px-0 py-5"
     aria-labelledby={error ? undefined : 'api-page-title'} aria-label={error ? 'Page recovery' : undefined}>
-    <div className="w-full max-w-[420px] rounded-xl border border-dashed border-border bg-surface px-8 py-10 text-center">
+    <div className={`w-full max-w-[420px] px-8 py-10 text-center ${error ? 'rounded-xl border border-dashed border-border bg-surface' : ''}`}>
       {!error && <div role="status" className="flex flex-col items-center">
         <CraneLoader />
         <h1 id="api-page-title" className="mt-5 text-[15px] font-medium tracking-tight">{props.loadingLabel}</h1>
