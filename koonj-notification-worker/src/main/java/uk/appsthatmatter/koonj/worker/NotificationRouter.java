@@ -58,7 +58,7 @@ class NotificationRouter {
             key += event.number("usage") >= event.number("limit") ? ":limit" : ":warning";
         }
         Instant since = event.type() == NotificationEvent.Type.LARGE_BATCH_COMPLETED ? Instant.EPOCH
-                : Instant.now().minus(Duration.ofMinutes(rule.getThresholdConfig().cooldown()));
+                : Instant.now().minus(Duration.ofMinutes(rule.getThresholdConfig().cooldown(event.type())));
         for (var channel : channels.findAllById(rule.getChannelIds())) {
             if (channel.isEnabled() && !deliveries.existsByRuleIdAndChannelIdAndDedupeKeyAndCreatedAtGreaterThanEqual(
                     ruleId, channel.getId(), key, since)) {
@@ -73,6 +73,7 @@ class NotificationRouter {
             case TRANSFER_FAILED -> "FAILED".equals(event.details().get("status")) || event.number("failed") >= threshold.failures();
             case QUOTA_THRESHOLD -> event.number("usage") * 100.0 / event.number("limit") >= threshold.percent();
             case LICENSE_ALERT -> !"EXPIRING".equals(event.details().get("state")) || event.number("daysRemaining") <= threshold.days();
+            case STALE_DATA -> threshold.matchesStale(event.number("staleBytes"));
         };
     }
 

@@ -4,6 +4,7 @@ import type { ArchiveMode, CatalogLocationDTO, CatalogMetadataTarget } from '../
 import { usePermissions } from '../../auth/WorkspacePermissions'
 import { Dialog } from '../../shared/ui/feedback'
 import { Button, Icon, count } from '../../shared/ui/primitives'
+import { ArchiveOptions } from './ArchiveOptions'
 import { transferTargets, type TransferPlan } from './transferSelection'
 
 export type CatalogTransferAction = 'archive' | 'recall'
@@ -95,23 +96,7 @@ export function TransferDialog({ action, plans, selectedItems, selectedLocation,
         <label>Destination<select key={plan.source.id} name="target" required defaultValue={targets.length === 1 ? targets[0].id : ''}><option value="" disabled>Choose a destination</option>
           {targets.map(target => <option value={target.id} key={target.id}>{target.name}</option>)}</select></label>
         {!targets.length && <p>No active destination connections support this transfer.</p>}
-        {isArchive ? <>
-          <fieldset className="archive-modes"><legend>Archive mode</legend>
-            <label className="archive-mode"><input type="radio" name="archiveMode" value="COPY"
-              checked={mode === 'COPY'} onChange={() => setMode('COPY')} />
-              <span><strong>Copy</strong><small>Keep original files on the source server and store a copy in S3.</small></span>
-            </label>
-            <label className="archive-mode"><input type="radio" name="archiveMode" value="PURGE" disabled={!canPurge}
-              checked={mode === 'PURGE'} onChange={() => setMode('PURGE')} />
-              <span><strong>Purge</strong><small>Move files to S3, free up source disk space, and leave lightweight symlinks behind.</small>
-                {!canPurge && <small>Requires an administrator.</small>}</span>
-            </label>
-          </fieldset>
-          <label>Storage class<select name="storageClass" defaultValue="STANDARD">
-            {['STANDARD', 'STANDARD_IA', 'INTELLIGENT_TIERING', 'GLACIER_IR'].map(value =>
-              <option key={value}>{value}</option>)}
-          </select></label>
-        </> : <label className="check-label"><input type="checkbox" name="deleteFromTarget" />
+        {isArchive ? <ArchiveOptions mode={mode} canPurge={canPurge} onModeChange={setMode} /> : <label className="check-label"><input type="checkbox" name="deleteFromTarget" />
           Remove the S3 copy after restoring</label>}
       </div>
       <div className="dialog-footer"><Button type="button" onClick={onClose} disabled={mutation.isPending}>Cancel</Button>

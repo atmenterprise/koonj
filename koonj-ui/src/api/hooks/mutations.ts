@@ -2,6 +2,7 @@ import { mutationOptions, useMutation, useQueryClient, type QueryClient } from '
 import { useActivityNotifications } from '../../shared/notifications/ActivityNotifications'
 import { catalogService } from '../services/catalogService'
 import { connectionService } from '../services/connectionService'
+import { insightsService } from '../services/insightsService'
 import { transferService } from '../services/transferService'
 import type { CreateConnectionRequest, TransferJobDTO } from '../types'
 import { count } from '../../shared/ui/primitives'
@@ -32,6 +33,15 @@ export const recallMutationOptions = (client: QueryClient, submit = transferServ
 export function useArchiveMutation() {
   const { runJob } = useActivityNotifications()
   return useMutation(archiveMutationOptions(useQueryClient(), payload => runJob('Archive', () => transferService.archiveFiles(payload))))
+}
+
+export function useArchiveUnusedMutation() {
+  const client = useQueryClient()
+  const { runJob } = useActivityNotifications()
+  return useMutation({
+    mutationFn: (payload: Parameters<typeof insightsService.archiveUnused>[0]) => runJob('Archive', () => insightsService.archiveUnused(payload)),
+    onSuccess: job => invalidateJobsAndCatalog(client, [job]),
+  })
 }
 
 export function useRecallMutation() {

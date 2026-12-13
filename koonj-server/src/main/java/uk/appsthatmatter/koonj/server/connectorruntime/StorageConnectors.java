@@ -55,7 +55,7 @@ public class StorageConnectors {
             case SYMLINK -> EntryType.SYMLINK;
         };
         return new ScannedFileInfo(item.path(), item.sizeBytes(), item.lastModifiedAt(), item.storageClass(), type,
-                item.linkTarget(), item.tier());
+                item.linkTarget(), item.tier(), item.lastAccessedAt());
     }
 
     @FunctionalInterface

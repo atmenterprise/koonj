@@ -13,9 +13,11 @@ import uk.appsthatmatter.koonj.server.entity.*;
 import uk.appsthatmatter.koonj.server.security.Permission;
 import uk.appsthatmatter.koonj.server.security.RolePermissions;
 import uk.appsthatmatter.koonj.server.service.*;
+import uk.appsthatmatter.koonj.server.service.TemperaturePolicyService.Temperature;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -47,9 +49,8 @@ public class McpTools {
     private final TemperaturePolicyService policy;
     private final RolePermissions permissions;
     private final ConnectorAdministration connectorAdministration;
+    private final StorageInsightsService insights;
     private final Map<String, Tool> tools = new LinkedHashMap<>();
-
-    private enum Temperature { HOT, WARM, COLD }
 
     private interface Handler {
         Object call(McpArguments arguments, Set<Permission> grants);
@@ -71,8 +72,9 @@ public class McpTools {
     public McpTools(ConnectionService connections, CatalogScanService catalog, CatalogMetadataService metadata,
                     FileLineageService lineage, FileTransferService transfers, JobService jobs,
                     TemperaturePolicyService policy, RolePermissions permissions, HealthEndpoint health,
-                    ConnectorAdministration connectorAdministration) {
+                    ConnectorAdministration connectorAdministration, StorageInsightsService insights) {
         this.connectorAdministration = connectorAdministration;
+        this.insights = insights;
         this.connections = connections;
         this.catalog = catalog;
         this.metadata = metadata;
@@ -98,9 +100,15 @@ public class McpTools {
                         + "Provide connectionId to probe only that location.", STORAGE_VIEW,
                 (args, grants) -> storageStatus(args.uuid("connectionId")), uuid("connectionId", false));
         tool("search_catalog_files", "Search catalog entries by location, literal path prefix and project temperature policy "
-                        + "(HOT, WARM, COLD based on last modification). Page numbers start at zero.", CATALOG_VIEW,
+                        + "(HOT, WARM, COLD based on when a file was last read or modified). Page numbers start at zero.", CATALOG_VIEW,
                 (args, grants) -> search(args), uuid("connectionId", false), choices("storageState", "HOT", "WARM", "COLD"),
                 text("pathPrefix", false, 2048), PAGE, LIMIT);
+        tool("find_stale_data", "Find files nobody has read or modified for staleDays that have no archive copy. Returns totals, "
+                        + "the largest file types and folders, and the files, largest first. Give connectionId to see its folders, "
+                        + "and folder to look inside one. basis MODIFIED ignores reads. Page numbers start at zero.", CATALOG_VIEW,
+                (args, grants) -> staleData(args), uuid("connectionId", false), text("folder", false, 2048),
+                integer("staleDays", 1, 36_500, 180), choices("category", Arrays.stream(FileCategory.values()).map(Enum::name).toArray(String[]::new)),
+                choices("basis", "ACTIVITY", "MODIFIED"), PAGE, LIMIT);
         tool("get_file_details", "Read file size, SHA-256, storage locations, archive state and tags.", CATALOG_VIEW,
                 (args, grants) -> details(args.uuid("fileId")), FILE);
         tool("get_file_lineage", "Read historical movements and checksum verification results for a relative path.", CATALOG_VIEW,
@@ -199,14 +207,44 @@ public class McpTools {
                 PageRequest.of(args.integer("page", 0), args.integer("limit", 20), Sort.by("relativePath", "id")));
         return new CatalogPage(page.content().stream().map(file -> new CatalogItem(file.id(), file.connectionId(),
                 shorten(file.relativePath(), 512), file.entryType(), file.sizeBytes(), file.storageState(),
-                temperature(file.lastModifiedAt(), hot, cold))).toList(), page.page(), page.totalElements(),
+                temperature(FileActivity.of(file.lastModifiedAt(), file.lastAccessedAt()), hot, cold))).toList(), page.page(), page.totalElements(),
                 page.page() + 1 < page.totalPages());
     }
 
-    private static Temperature temperature(Instant modified, Instant hot, Instant cold) {
-        if (modified == null) return null;
-        if (modified.isAfter(hot)) return Temperature.HOT;
-        return modified.isAfter(cold) ? Temperature.WARM : Temperature.COLD;
+    private static final int STALE_FOLDERS = 10;
+
+    private record StaleFolder(UUID connectionId, String path, String name, InsightsResponse.Totals stale) {}
+
+    private record StaleFile(UUID id, UUID connectionId, String path, long bytes, Instant lastModifiedAt, Instant lastAccessedAt) {}
+
+    private record StaleData(int staleDays, InsightsResponse.Totals source, InsightsResponse.Totals stale,
+                             List<InsightsResponse.QuickWin> types, List<StaleFolder> folders, List<StaleFile> files, int page,
+                             long totalFiles, boolean hasMore) {}
+
+    private StaleData staleData(McpArguments args) {
+        UUID location = args.uuid("connectionId");
+        String folder = args.text("folder");
+        int days = args.integer("staleDays", 180);
+        var category = args.text("category") == null ? null : FileCategory.valueOf(args.text("category"));
+        var basis = args.text("basis") == null ? FileActivity.ACTIVITY : FileActivity.valueOf(args.text("basis"));
+        if (folder != null && location == null) throw new IllegalArgumentException("Give the connectionId of the folder.");
+        var summary = insights.summary(location, folder, days, basis);
+        var files = insights.files(new StorageInsightsService.FileFilter(location, folder, category, null, days, null, basis),
+                args.integer("page", 0), args.integer("limit", 20));
+        // The entry without a path stands for the files directly in the folder, which the file list covers.
+        var folders = insights.folders(location, folder, days, basis).folders().stream().filter(entry -> entry.path() != null)
+                .limit(STALE_FOLDERS).map(entry -> new StaleFolder(entry.connectionId(), shorten(entry.path(), 512),
+                        shorten(entry.name(), 256), entry.stale())).toList();
+        return new StaleData(days, summary.source(), summary.stale(), summary.quickWins(), folders,
+                files.content().stream().map(file -> new StaleFile(file.id(), file.connectionId(), shorten(file.relativePath(), 512),
+                        file.sizeBytes(), file.lastModifiedAt(), file.lastAccessedAt())).toList(),
+                files.page(), files.totalElements(), files.page() + 1 < files.totalPages());
+    }
+
+    private static Temperature temperature(Instant active, Instant hot, Instant cold) {
+        if (active == null) return null;
+        if (active.isAfter(hot)) return Temperature.HOT;
+        return active.isAfter(cold) ? Temperature.WARM : Temperature.COLD;
     }
 
     private Object details(UUID id) {

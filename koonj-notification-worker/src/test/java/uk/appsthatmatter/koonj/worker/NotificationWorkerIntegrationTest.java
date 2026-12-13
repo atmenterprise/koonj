@@ -36,6 +36,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static uk.appsthatmatter.koonj.notification.NotificationDelivery.Status.*;
 import static uk.appsthatmatter.koonj.notification.NotificationEvent.Type.LARGE_BATCH_COMPLETED;
+import static uk.appsthatmatter.koonj.notification.NotificationEvent.Type.STALE_DATA;
 
 @EnabledIfEnvironmentVariable(named = "KOONJ_TEST_RABBITMQ", matches = "true")
 @SpringBootTest(properties = {
@@ -187,6 +188,32 @@ class NotificationWorkerIntegrationTest {
             }
         } finally {
             http.stop(0);
+        }
+    }
+
+    @Test
+    void staleDataIsReportedOncePerProjectWhenItPassesTheThreshold() {
+        var channel = channel(NotificationChannel.Type.EMAIL, null);
+        var rule = rule(channel);
+        rule.setEventType(STALE_DATA);
+        rule.setThresholdConfig(new NotificationRule.Thresholds(null, 1_000L, null, null, null, null));
+        rules.saveAndFlush(rule);
+        String small = "small-" + UUID.randomUUID();
+        String large = "large-" + UUID.randomUUID();
+        try {
+            for (var event : List.of(Map.entry(small, 999), Map.entry(large, 1_000), Map.entry(large, 2_000))) {
+                var row = new NotificationOutbox();
+                row.setEvent(new NotificationEvent(STALE_DATA, event.getKey(), null, null, "Stale", Map.of("staleBytes", event.getValue())));
+                outbox.saveAndFlush(row);
+            }
+            await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> assertThat(outbox.count()).isZero());
+            assertThat(deliveries.findAll()).filteredOn(row -> row.getEventType() == STALE_DATA).singleElement().satisfies(row -> {
+                assertThat(row.getDedupeKey()).isEqualTo(large);
+                assertThat(row.getRecipient()).isEqualTo("admin@example.test");
+            });
+        } finally {
+            rules.delete(rule);
+            channels.delete(channel);
         }
     }
 

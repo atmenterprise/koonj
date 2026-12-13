@@ -1,11 +1,12 @@
-import { queryOptions, useQuery } from '@tanstack/react-query'
+import { keepPreviousData, queryOptions, useQuery } from '@tanstack/react-query'
 import { catalogTablePage, isActiveJob } from '../mappers'
 import { catalogService } from '../services/catalogService'
 import { connectionService } from '../services/connectionService'
 import { connectorService } from '../services/connectorService'
 import { transferService } from '../services/transferService'
+import { insightsService } from '../services/insightsService'
 import { managementService } from '../services/managementService'
-import type { CatalogParams, PageResponse, TransferJobDTO } from '../types'
+import type { ArchivePreviewParams, CatalogParams, InsightFilesParams, InsightsParams, InsightsRows, PageResponse, TransferJobDTO } from '../types'
 
 export const queryKeys = {
   connections: ['connections'] as const,
@@ -58,6 +59,49 @@ export function useStorageUsage() {
     queryFn: ({ signal }) => connectionService.getUsage(signal),
     meta: { errorTitle: 'Could not load storage usage' },
   })
+}
+
+// Insights sit under the files key so that a finished scan, archive or recall refreshes them.
+export function useInsightsSummary(params: InsightsParams, enabled = true) {
+  return useQuery({ queryKey: [...queryKeys.files, 'insights', 'summary', params], enabled, staleTime: 30_000,
+    placeholderData: keepPreviousData, meta: { errorTitle: 'Could not load stale data' },
+    queryFn: ({ signal }) => insightsService.getSummary(params, signal) })
+}
+
+export function useInsightsHeatmap(params: InsightsParams & { rows: InsightsRows }) {
+  return useQuery({ queryKey: [...queryKeys.files, 'insights', 'heatmap', params], staleTime: 30_000,
+    placeholderData: keepPreviousData, meta: { errorTitle: 'Could not load the data age heatmap' },
+    queryFn: ({ signal }) => insightsService.getHeatmap(params, signal) })
+}
+
+export function useInsightFolders(params: InsightsParams) {
+  return useQuery({ queryKey: [...queryKeys.files, 'insights', 'folders', params], staleTime: 30_000,
+    placeholderData: keepPreviousData, meta: { inlineError: true },
+    queryFn: ({ signal }) => insightsService.getFolders(params, signal) })
+}
+
+export function useInsightsTrend(params: Omit<InsightsParams, 'folder'>) {
+  return useQuery({ queryKey: [...queryKeys.files, 'insights', 'trend', params], staleTime: 300_000,
+    placeholderData: keepPreviousData, meta: { inlineError: true },
+    queryFn: ({ signal }) => insightsService.getTrend(params, signal) })
+}
+
+export function useAccessTimes(staleDays: number, enabled = true) {
+  return useQuery({ queryKey: [...queryKeys.files, 'insights', 'access-times', staleDays], enabled, staleTime: 30_000,
+    meta: { errorTitle: 'Could not check access times' },
+    queryFn: ({ signal }) => insightsService.getAccessTimes(staleDays, signal) })
+}
+
+export function useArchivePreview(params: ArchivePreviewParams, enabled = true) {
+  return useQuery({ queryKey: [...queryKeys.files, 'insights', 'archive-preview', params], enabled,
+    placeholderData: keepPreviousData, meta: { inlineError: true },
+    queryFn: ({ signal }) => insightsService.getArchivePreview(params, signal) })
+}
+
+export function useInsightFiles(params: InsightFilesParams) {
+  return useQuery({ queryKey: [...queryKeys.files, 'insights', 'files', params], staleTime: 30_000,
+    placeholderData: keepPreviousData, meta: { errorTitle: 'Could not load stale files' },
+    queryFn: ({ signal }) => insightsService.getFiles(params, signal) })
 }
 
 export function useCatalogLocations(enabled = true) {

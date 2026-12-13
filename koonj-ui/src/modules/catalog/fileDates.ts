@@ -1,10 +1,17 @@
 import type { TemperaturePolicy } from '../../api/services/managementService'
+import type { FileMetadataDTO } from '../../api/types'
 
 const millisecondsPerDay = 86_400_000
 const defaultTemperaturePolicy: TemperaturePolicy = { hotDays: 15, coldDays: 30 }
 
-export function temperatureOf(modified?: string | null, policy = defaultTemperaturePolicy, now = Date.now()) {
-  const time = Date.parse(modified ?? '')
+/** The later of a file's last change and last read. Files without a modified date have no age. */
+export function lastActivity(file?: Pick<FileMetadataDTO, 'lastModifiedAt' | 'lastAccessedAt'>) {
+  if (!file?.lastModifiedAt || !file.lastAccessedAt) return file?.lastModifiedAt
+  return Date.parse(file.lastAccessedAt) > Date.parse(file.lastModifiedAt) ? file.lastAccessedAt : file.lastModifiedAt
+}
+
+export function temperatureOf(active?: string | null, policy = defaultTemperaturePolicy, now = Date.now()) {
+  const time = Date.parse(active ?? '')
   if (!Number.isFinite(time)) return undefined
   const age = (now - time) / millisecondsPerDay
   return age < policy.hotDays ? 'HOT' : age < policy.coldDays ? 'WARM' : 'COLD'

@@ -1306,6 +1306,46 @@ enabled. A bundle no newer than the built-in version is refused. Removing the ne
 the built-in version, so they can be removed while connections use them.
 Jobs holding the connector finish before its class loader is released.
 
+### File access times
+
+Insights and the `HOT`, `WARM` and `COLD` temperatures measure a file's age from its last read or change, whichever is
+later. Storage that does not report reads uses the modified date. Scans collect access times, so scan each source again
+after upgrading.
+
+| Source | Access times |
+| --- | --- |
+| Local folder | Reported by the built-in connector. |
+| SMB / NAS | Reported by connector bundles built for connector API 1.2 or later. Upgrade an installed older bundle. |
+| S3-compatible | Not reported. |
+
+- Mounts with `noatime` never update access times, so files in use can look stale. `relatime`, the Linux default, is
+  enough: it updates them about once a day.
+- Backup, antivirus and indexing tools can update the access time of every file they read. Insights warns when nearly
+  all files were read at once. Choose **Age by last modified** there to ignore access times.
+- Koonj's scans do not change access times, and it ignores the ones its own archive reads leave behind.
+
+### Archive stale files from Insights
+
+**Archive** on a quick win or above the file list queues one job for one source. Koonj selects the files on the server:
+up to 1,000 per job, largest first, with files whose last transfer failed at the end. Archive again for the rest.
+
+- It needs the **Archive and recall** permission, plus the purge permission for **Purge**. Only Purge frees space.
+- Scan first. The job checks every file again and skips the ones used since the last scan. A file used while the job is
+  already running is left in place and reported as failed.
+- If two sources have the same path, the destination can hold only one of them. The dialog counts the files it leaves out.
+
+### Stale data by folder, trend and export
+
+- **Sources** and **Folders** on the Insights page rank where stale data is. Opening a folder narrows the whole page to it,
+  including **Archive** and **Export CSV**. A level shows its 100 largest folders.
+- **Export CSV** downloads every file in the list. It needs only the **View the Catalog** permission.
+- **Trend** shows stale data per day, for a source or all of them. The server records it on the schedule in
+  `KOONJ_INSIGHTS_SNAPSHOT_CRON`, every six hours by default, and keeps the last record of each UTC day. The trend starts
+  with the first record after upgrading and covers the 90, 180 and 365 day periods.
+- A **Stale data** rule under **Integration → Notifications & Alerts** alerts administrators when a project holds at least
+  1 TB, or the size you enter, that nobody has used for 180 days. It repeats weekly unless the rule sets a cooldown. It is
+  checked when the trend is recorded.
+
 ### Browse and download connectors
 
 The [storage connector catalog](https://storage-connectors.appsthatmatter.uk) lists every signed bundle and
@@ -1476,6 +1516,7 @@ Point the worker at the same database as the API using `KOONJ_DB_URL`,
 | `KOONJ_LICENSE_EXPIRES_AT` | empty | License expiry as a UTC timestamp such as `2027-06-30T23:59:59Z` |
 | `KOONJ_LICENSE_GRACE_ENDS_AT` | empty | Optional UTC timestamp when the grace period ends |
 | `KOONJ_NOTIFICATION_LIMIT_CHECK_INTERVAL` | `1m` | Quota and license sampling interval |
+| `KOONJ_INSIGHTS_SNAPSHOT_CRON` | `0 20 */6 * * *` | When to record stale data for the Insights trend and alerts, as a Spring cron expression (second first). `-` turns both off. Compose turns it off in the transfer worker. |
 
 A quota value of zero disables that metric. The server reports usage and expiry
 from the limits and dates configured for the deployment. Rules default to an
@@ -1864,7 +1905,7 @@ mcp_post "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"
 
 | Tool | Required permission |
 | --- | --- |
-| `list_storage_locations`, `list_connectors`, `search_catalog_files`, `get_file_details`, `get_file_lineage` | `CATALOG_VIEW` |
+| `list_storage_locations`, `list_connectors`, `search_catalog_files`, `find_stale_data`, `get_file_details`, `get_file_lineage` | `CATALOG_VIEW` |
 | `get_storage_status` | `STORAGE_VIEW` |
 | `queue_archive` | `TRANSFER_RUN`, plus `TRANSFER_PURGE` for `PURGE` |
 | `queue_recall`, `sync_recall_file` | `TRANSFER_RUN` |
@@ -1873,7 +1914,7 @@ mcp_post "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"
 | `trigger_catalog_scan` | `CATALOG_OPERATE` |
 | `get_system_health` | `OBSERVABILITY_VIEW` |
 
-Search uses the project’s last-modified thresholds for `HOT`, `WARM`, and `COLD`. The response includes `archiveState` separately. Pages start at zero and contain up to 50 entries. Pass the file ID to `get_file_details` for the full path and metadata. Monitor queued jobs using the returned `jobId`. Permission denials appear as MCP tool results with `isError: true` and leave the session open.
+Search uses the project’s thresholds for `HOT`, `WARM`, and `COLD`, measured from when a file was last read or modified. The response includes `archiveState` separately. Pages start at zero and contain up to 50 entries. Pass the file ID to `get_file_details` for the full path and metadata. Monitor queued jobs using the returned `jobId`. Permission denials appear as MCP tool results with `isError: true` and leave the session open.
 
 ---
 

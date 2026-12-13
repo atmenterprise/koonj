@@ -110,20 +110,7 @@ public class CatalogScanService {
                     files.save(file);
                     continue;
                 }
-                boolean changed = file.getEntryType() != found.entryType() || file.getSizeBytes() != found.sizeBytes()
-                        || !Objects.equals(file.getLastModifiedAt(), found.lastModifiedAt())
-                        || !Objects.equals(file.getSymlinkTarget(), found.symlinkTarget());
-                if (changed) {
-                    file.setChecksumSha256(null);
-                    file.setErrorMessage(null);
-                    if (found.entryType() != EntryType.SYMLINK
-                            || !Objects.equals(file.getSymlinkTarget(), found.symlinkTarget())) {
-                        file.setArchivedAt(null);
-                        file.setTargetConnection(null);
-                        file.setS3Key(null);
-                        file.setS3StorageClass(null);
-                    }
-                }
+                boolean changed = forgetChanged(file, found);
                 if (connector.archiveTarget()) {
                     if (found.entryType() == EntryType.FILE) objects.add(found.relativePath());
                     file.setStorageState(StorageState.ARCHIVED);
@@ -139,6 +126,7 @@ public class CatalogScanService {
                     file.setStorageState(StorageState.ARCHIVED_COPY);
                 }
                 updatePhysical(file, found);
+                recordAccess(file, found);
                 files.save(file);
             }
             jobs.checkpoint(job);
@@ -146,6 +134,36 @@ public class CatalogScanService {
             if (connector.archiveTarget()) clearMissingArchiveCopies(source.getId(), key -> !objects.contains(key));
         });
         jobs.scanned(job, discovered.size(), Math.toIntExact(discovered.stream().filter(item -> item.entryType() == EntryType.FILE).count()));
+    }
+
+    /** Clears what Koonj knew about a file's content and archive copy when the file has changed. */
+    private static boolean forgetChanged(FileMetadata file, ScannedFileInfo found) {
+        boolean changed = file.getEntryType() != found.entryType() || file.getSizeBytes() != found.sizeBytes()
+                || !Objects.equals(file.getLastModifiedAt(), found.lastModifiedAt())
+                || !Objects.equals(file.getSymlinkTarget(), found.symlinkTarget());
+        if (changed) {
+            file.setChecksumSha256(null);
+            file.setErrorMessage(null);
+            if (found.entryType() != EntryType.SYMLINK
+                    || !Objects.equals(file.getSymlinkTarget(), found.symlinkTarget())) {
+                file.setArchivedAt(null);
+                file.setTargetConnection(null);
+                file.setS3Key(null);
+                file.setS3StorageClass(null);
+            }
+        }
+        return changed;
+    }
+
+    /** Updates one regular file of a mounted source, as a scan would. Returns whether its times were out of date. */
+    boolean refresh(FileMetadata file, ScannedFileInfo found) {
+        Instant accessed = file.getLastAccessedAt();
+        boolean changed = forgetChanged(file, found);
+        if (changed) file.setStorageState(StorageState.LOCAL_ONLY);
+        updatePhysical(file, found);
+        recordAccess(file, found);
+        files.save(file);
+        return changed || !Objects.equals(accessed, file.getLastAccessedAt());
     }
 
     void clearMissingArchiveCopies(UUID bucketId, Predicate<String> missing) {
@@ -189,6 +207,21 @@ public class CatalogScanService {
         file.setSymlinkTarget(found.symlinkTarget());
         file.setSizeBytes(found.sizeBytes());
         file.setLastModifiedAt(found.lastModifiedAt());
+        file.setExtension(found.entryType() == EntryType.FILE ? FileCategory.extensionOf(file.getFileName()) : null);
+    }
+
+    /** Records when the file was last read, unless the time only shows that Koonj read it. */
+    static void recordAccess(FileMetadata file, ScannedFileInfo found) {
+        Instant accessed = found.entryType() == EntryType.FILE ? found.lastAccessedAt() : null;
+        if (accessed != null && accessed.equals(file.getKoonjAccessedAt())) return;
+        file.setLastAccessedAt(accessed);
+        file.setKoonjAccessedAt(null);
+    }
+
+    /** Remembers the access time left by a read of Koonj's own, such as an archive. {@code after} is the file once read. */
+    static void recordOwnRead(FileMetadata file, ScannedFileInfo after) {
+        if (after.entryType() != EntryType.FILE || Objects.equals(after.lastAccessedAt(), file.getLastAccessedAt())) return;
+        file.setKoonjAccessedAt(after.lastAccessedAt());
     }
 
     public FileResponse get(UUID id) {
@@ -214,7 +247,7 @@ public class CatalogScanService {
     }
 
     public PageResponse<FileResponse> list(UUID connectionId, StorageState state, String prefix,
-                                           Instant modifiedAfter, Instant modifiedThrough, Pageable pageable) {
+                                           Instant activeAfter, Instant activeThrough, Pageable pageable) {
         UUID projectId = ProjectScope.id();
         Specification<FileMetadata> filter = (root, query, cb) ->
                 cb.and(cb.equal(root.get("connection").get("projectId"), projectId),
@@ -226,15 +259,11 @@ public class CatalogScanService {
         if (prefix != null) {
             String normalized = StoragePaths.selection(prefix);
             if (!normalized.isEmpty() && prefix.endsWith("/")) normalized += "/";
-            String value = normalized.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
+            String value = StoragePaths.startingWith(normalized);
             filter = filter.and((root, query, cb) -> cb.like(root.get("relativePath"), value, '!'));
         }
-        if (modifiedAfter != null) {
-            filter = filter.and((root, query, cb) -> cb.greaterThan(root.get("lastModifiedAt"), modifiedAfter));
-        }
-        if (modifiedThrough != null) {
-            filter = filter.and((root, query, cb) -> cb.lessThanOrEqualTo(root.get("lastModifiedAt"), modifiedThrough));
-        }
+        if (activeAfter != null) filter = filter.and(FileActivity.ACTIVITY.after(activeAfter));
+        if (activeThrough != null) filter = filter.and(FileActivity.ACTIVITY.through(activeThrough));
         return PageResponse.from(files.findAll(filter, pageable).map(FileResponse::from));
     }
 }

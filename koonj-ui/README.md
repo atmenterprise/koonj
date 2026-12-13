@@ -42,8 +42,8 @@ If you set `VITE_API_BASE_URL` to a separate API origin at build time, add the U
 
 3. Open [http://localhost:5173](http://localhost:5173).
 4. Use **Sign In** or **Create Account** at the Koonj welcome screen. See the [Keycloak verification guide](../docs/guide/DEPLOYMENT-GUIDE.md#keycloak-and-role-verification) for the three seeded accounts and expected permissions. Keycloak issues short-lived Bearer tokens and the UI refreshes them before API requests:
-   - **Admin:** Home, Explorer, Activity, Administration, and Storage.
-   - **Operator:** Home, Explorer, and Activity.
+   - **Admin:** Home, Explorer, Insights, Activity, Administration, and Storage.
+   - **Operator:** Home, Explorer, Insights, and Activity.
    - **Viewer:** Read-only Home and Explorer.
 
 ## Scripts & Verification
@@ -74,7 +74,7 @@ The dashboard totals, folder tree, and job history use the paginated API, and Ex
 
 - `src/app/` — Console shell, route selection, application providers, and global styles (`styles.css` holds the theme tokens)
 - `src/components/ui/` — shadcn-style components built on Radix UI (dropdown menu, popover, select, tooltip) and the TanStack Table `DataTable`
-- `src/modules/` — Home, Catalog, Activity, and Storage pages and feature-specific components
+- `src/modules/` — Home, Catalog, Insights, Activity, and Storage pages and feature-specific components
 - `src/auth/` — Keycloak adapter, authentication context, welcome gate, and account controls
 - `src/api/` — Axios client, backend DTOs, services, React Query hooks, and contract tests
 - `src/shared/` — Reusable UI components and formatters

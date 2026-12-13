@@ -29,11 +29,14 @@ import uk.appsthatmatter.koonj.server.controller.AdminController;
 import uk.appsthatmatter.koonj.server.controller.IntegrationController;
 import uk.appsthatmatter.koonj.server.controller.ManagementController;
 import uk.appsthatmatter.koonj.server.controller.ManagementController.TemperaturePolicy;
+import uk.appsthatmatter.koonj.server.dto.ArchiveUnusedRequest;
 import uk.appsthatmatter.koonj.server.dto.CatalogFavoriteRequest;
 import uk.appsthatmatter.koonj.server.dto.CatalogFavoriteResponse;
 import uk.appsthatmatter.koonj.server.dto.CatalogMetadataValues;
 import uk.appsthatmatter.koonj.server.dto.CatalogMetadataWriteRequest;
 import uk.appsthatmatter.koonj.server.dto.FileResponse;
+import uk.appsthatmatter.koonj.server.dto.InsightsResponse;
+import uk.appsthatmatter.koonj.server.dto.JobEventResponse;
 import uk.appsthatmatter.koonj.server.dto.JobResponse;
 import uk.appsthatmatter.koonj.server.dto.StorageUsage;
 import uk.appsthatmatter.koonj.server.dto.TransferRequest;
@@ -49,13 +52,16 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributeView;
 import java.nio.file.attribute.FileTime;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.HexFormat;
 import java.util.Map;
@@ -105,6 +111,8 @@ class PhysicalCatalogIntegrationTest {
     private TestBucket s3;
     private StorageConnection source;
     private StorageConnection bucket;
+
+    @Autowired StorageInsightsService insights;
 
     @BeforeEach
     void locations() {
@@ -660,6 +668,483 @@ class PhysicalCatalogIntegrationTest {
                 .containsExactlyInAnyOrder(tuple(source.getId(), 1L, 4L), tuple(bucket.getId(), 1L, 4L), tuple(secondTarget.getId(), 1L, 7L));
         assertThat(usage.reclaimed()).filteredOn(item -> item.sourceConnectionId().equals(source.getId()))
                 .containsExactly(new StorageUsage.Reclaimed(source.getId(), secondTarget.getId(), 1, 7));
+    }
+
+    @Test
+    void insightsTotalStaleFilesByTypeSizeAndLocationWithinTheProject() throws Exception {
+        String operator = token("insights-operator", "KOONJ_OPERATOR");
+        String outsider = token("insights-outsider", "KOONJ_OPERATOR");
+        String pending = token("insights-pending");
+        String project = firstProject(operator);
+        String other = firstProject(outsider);
+        firstProject(pending);
+        source.setProjectId(UUID.fromString(project));
+        bucket.setProjectId(UUID.fromString(project));
+        connections.saveAllAndFlush(List.of(source, bucket));
+
+        agedFile("shoot/take.MOV", 5_000, 400);
+        agedFile("shoot/cut.mp4", 2_000, 200);
+        agedFile("photo.raw", 1_500_000, 190);
+        agedFile("README", 10, 200);
+        agedFile("new.mov", 700, 1);
+        // Either side of the 180 day boundary. A minute of slack keeps the test independent of its own duration.
+        Instant boundary = Instant.now().minus(180, ChronoUnit.DAYS);
+        agedFile("edge-old.zip", 40, boundary.minusSeconds(60));
+        agedFile("edge-new.zip", 30, boundary.plusSeconds(600));
+        agedFile("copied.zip", 900, 300);
+        Files.createSymbolicLink(root.resolve("old-link.mov"), Path.of("missing"));
+        s3.put("bucket-only.mov", new byte[]{1, 2, 3});
+        ProjectScope.run(UUID.fromString(project), () -> {
+            completed(catalog.submit(source.getId()));
+            completed(catalog.submit(bucket.getId()));
+        });
+        var copied = files.findByConnectionIdAndRelativePath(source.getId(), "copied.zip").orElseThrow();
+        assertThat(copied.getExtension()).isEqualTo("zip");
+        copied.setStorageState(StorageState.ARCHIVED_COPY);
+        files.saveAndFlush(copied);
+
+        request(get("/api/v1/insights/summary"), operator, project).andExpect(status().isOk())
+                .andExpect(jsonPath("$.staleDays").value(180))
+                .andExpect(jsonPath("$.source.fileCount").value(8))
+                .andExpect(jsonPath("$.stale.fileCount").value(5))
+                .andExpect(jsonPath("$.stale.sizeBytes").value(1_507_050))
+                .andExpect(jsonPath("$.archivedCopies.sizeBytes").value(900))
+                .andExpect(jsonPath("$.unclassifiedFiles").value(0))
+                .andExpect(jsonPath("$.quickWins[*].category").value(org.hamcrest.Matchers.contains("IMAGE", "VIDEO", "ARCHIVE", "OTHER")))
+                .andExpect(jsonPath("$.quickWins[1].extensions").value(org.hamcrest.Matchers.contains("mov", "mp4")))
+                .andExpect(jsonPath("$.quickWins[1].totals.sizeBytes").value(7_000))
+                .andExpect(jsonPath("$.quickWins[3].extensions").isEmpty());
+        request(get("/api/v1/insights/summary").param("staleDays", "365"), operator, project)
+                .andExpect(jsonPath("$.stale.sizeBytes").value(5_000));
+
+        // Buckets: 0, 15, 30, 90, 180, 365 days.
+        request(get("/api/v1/insights/heatmap"), operator, project).andExpect(status().isOk())
+                .andExpect(jsonPath("$.buckets[*].minDays").value(org.hamcrest.Matchers.contains(0, 15, 30, 90, 180, 365)))
+                .andExpect(jsonPath("$.buckets[*].temperature").value(
+                        org.hamcrest.Matchers.contains("HOT", "WARM", "COLD", "COLD", "COLD", "COLD")))
+                .andExpect(jsonPath("$.rows[*].key").value(org.hamcrest.Matchers.contains("VIDEO", "IMAGE", "ARCHIVE", "OTHER")))
+                .andExpect(jsonPath("$.rows[0].cells[*].sizeBytes").value(org.hamcrest.Matchers.contains(700, 0, 0, 0, 2_000, 5_000)))
+                .andExpect(jsonPath("$.rows[2].cells[*].sizeBytes").value(org.hamcrest.Matchers.contains(0, 0, 0, 30, 40, 0)));
+        request(get("/api/v1/insights/heatmap").param("rows", "SIZE").param("staleDays", "120"), operator, project)
+                .andExpect(jsonPath("$.buckets.length()").value(7))
+                .andExpect(jsonPath("$.rows[*].key").value(org.hamcrest.Matchers.contains("UNDER_1_MB", "UNDER_100_MB")));
+        request(get("/api/v1/insights/heatmap").param("rows", "LOCATION"), operator, project)
+                .andExpect(jsonPath("$.rows[*].label").value(org.hamcrest.Matchers.contains(source.getName())));
+
+        request(get("/api/v1/insights/files").param("minAgeDays", "180"), operator, project).andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(5))
+                .andExpect(jsonPath("$.content[0].relativePath").value("photo.raw"));
+        request(get("/api/v1/insights/files").param("category", "VIDEO").param("minAgeDays", "180").param("maxAgeDays", "365"),
+                operator, project).andExpect(jsonPath("$.content[*].relativePath").value(org.hamcrest.Matchers.contains("shoot/cut.mp4")));
+        request(get("/api/v1/insights/files").param("category", "OTHER"), operator, project)
+                .andExpect(jsonPath("$.content[*].relativePath").value(org.hamcrest.Matchers.contains("README")));
+        request(get("/api/v1/insights/files").param("sizeBand", "UNDER_100_MB"), operator, project)
+                .andExpect(jsonPath("$.totalElements").value(1));
+
+        for (String view : List.of("summary", "heatmap", "files")) {
+            request(get("/api/v1/insights/" + view).param("connectionId", source.getId().toString()), outsider, other)
+                    .andExpect(status().isNotFound());
+            request(get("/api/v1/insights/" + view), operator, other).andExpect(status().isForbidden());
+            request(get("/api/v1/insights/" + view), pending, null).andExpect(status().isForbidden());
+        }
+        request(get("/api/v1/insights/summary"), outsider, other).andExpect(jsonPath("$.source.fileCount").value(0));
+        request(get("/api/v1/insights/files"), outsider, other).andExpect(jsonPath("$.totalElements").value(0));
+        request(get("/api/v1/insights/summary").param("staleDays", "0"), operator, project).andExpect(status().isBadRequest());
+
+        // The heatmap and the file list agree on every size band, at both of its limits.
+        for (var band : SizeBand.values()) {
+            for (long size : new long[]{band.minBytes, band.maxBytes - 1}) {
+                jdbc.update("update file_metadata set size_bytes=? where source_connection_id=? and relative_path='README'", size, source.getId());
+                var heatmap = json.readTree(request(get("/api/v1/insights/heatmap").param("rows", "SIZE"), operator, project)
+                        .andReturn().getResponse().getContentAsString());
+                long cataloged = 0;
+                for (var row : heatmap.get("rows")) {
+                    if (!row.get("key").asText().equals(band.name())) continue;
+                    for (var cell : row.get("cells")) cataloged += cell.get("fileCount").asLong();
+                }
+                assertThat(cataloged).as(band + " at " + size).isPositive();
+                request(get("/api/v1/insights/files").param("sizeBand", band.name()), operator, project)
+                        .andExpect(jsonPath("$.totalElements").value(cataloged));
+            }
+        }
+        jdbc.update("update file_metadata set size_bytes=10 where source_connection_id=? and relative_path='README'", source.getId());
+
+        // Entries cataloged before extensions were recorded count as other files until the next scan.
+        jdbc.update("update file_metadata set extension=null where source_connection_id=? and relative_path=?", source.getId(), "photo.raw");
+        request(get("/api/v1/insights/summary"), operator, project).andExpect(jsonPath("$.unclassifiedFiles").value(1))
+                .andExpect(jsonPath("$.quickWins[0].category").value("OTHER"));
+        ProjectScope.run(UUID.fromString(project), () -> completed(catalog.submit(source.getId())));
+        request(get("/api/v1/insights/summary"), operator, project).andExpect(jsonPath("$.unclassifiedFiles").value(0));
+    }
+
+    @Test
+    void insightsDrillIntoFoldersAndExportTheFilesBehindThem() throws Exception {
+        String operator = token("folder-operator", "KOONJ_OPERATOR");
+        String outsider = token("folder-outsider", "KOONJ_OPERATOR");
+        String project = firstProject(operator);
+        String other = firstProject(outsider);
+        source.setProjectId(UUID.fromString(project));
+        bucket.setProjectId(UUID.fromString(project));
+        connections.saveAllAndFlush(List.of(source, bucket));
+        agedFile("50%_shoot/day 1/take.mov", 5_000, 400);
+        agedFile("50%_shoot/day 1/new.mov", 700, 1);
+        agedFile("50%_shoot/=notes, \"final\".txt", 300, 400);
+        agedFile("50%_shoot/day 2/b.raw", 2_000, 200);
+        // It matches the folder above when % and _ are taken as wildcards.
+        agedFile("50 x shoot/day 1/other.mov", 9_000, 400);
+        agedFile("recent/today.mov", 100, 1);
+        agedFile("root.zip", 40, 400);
+        agedFile("\uD83C\uDFACfilms/a/x.mov", 10, 400);
+        ProjectScope.run(UUID.fromString(project), () -> completed(catalog.submit(source.getId())));
+        String id = source.getId().toString();
+        String shoot = "50%_shoot";
+
+        request(get("/api/v1/insights/folders"), operator, project).andExpect(status().isOk())
+                .andExpect(jsonPath("$.folders.length()").value(1)).andExpect(jsonPath("$.folders[0].name").value(source.getName()))
+                .andExpect(jsonPath("$.folders[0].path").value("")).andExpect(jsonPath("$.folders[0].stale.sizeBytes").value(16_350));
+        request(get("/api/v1/insights/folders").param("connectionId", id), operator, project)
+                .andExpect(jsonPath("$.folders[*].path").value(org.hamcrest.Matchers.contains("50 x shoot", shoot, null, "\uD83C\uDFACfilms")))
+                .andExpect(jsonPath("$.folders[1].stale.fileCount").value(3)).andExpect(jsonPath("$.folders[1].stale.sizeBytes").value(7_300))
+                .andExpect(jsonPath("$.folders[1].source.sizeBytes").value(8_000)).andExpect(jsonPath("$.truncated").value(false));
+        request(get("/api/v1/insights/folders").param("connectionId", id).param("folder", shoot), operator, project)
+                .andExpect(jsonPath("$.folders[*].name").value(org.hamcrest.Matchers.contains("day 1", "day 2", null)))
+                .andExpect(jsonPath("$.folders[0].path").value(shoot + "/day 1"));
+        // PostgreSQL and Java count this emoji as one and two characters.
+        request(get("/api/v1/insights/folders").param("connectionId", id).param("folder", "\uD83C\uDFACfilms"), operator, project)
+                .andExpect(jsonPath("$.folders[*].name").value(org.hamcrest.Matchers.contains("a")));
+        request(get("/api/v1/insights/folders").param("connectionId", id).param("folder", "../etc"), operator, project)
+                .andExpect(status().isBadRequest());
+
+        // Every view covers the same folder.
+        request(get("/api/v1/insights/summary").param("connectionId", id).param("folder", shoot), operator, project)
+                .andExpect(jsonPath("$.stale.sizeBytes").value(7_300)).andExpect(jsonPath("$.source.fileCount").value(4));
+        request(get("/api/v1/insights/heatmap").param("connectionId", id).param("folder", shoot + "/day 2"), operator, project)
+                .andExpect(jsonPath("$.rows[*].key").value(org.hamcrest.Matchers.contains("IMAGE")));
+        request(get("/api/v1/insights/files").param("connectionId", id).param("folder", shoot).param("minAgeDays", "180"), operator, project)
+                .andExpect(jsonPath("$.totalElements").value(3));
+        request(get("/api/v1/insights/archive-preview").param("connectionId", id).param("folder", shoot).param("minAgeDays", "180"),
+                operator, project).andExpect(jsonPath("$[0].batch.sizeBytes").value(7_300));
+
+        var lines = export(get("/api/v1/insights/files/export").param("connectionId", id).param("folder", shoot).param("minAgeDays", "180"),
+                operator, project).split("\r\n");
+        assertThat(lines).hasSize(4);
+        assertThat(lines[0]).isEqualTo("\"source\",\"path\",\"type\",\"size_bytes\",\"last_modified_utc\",\"last_accessed_utc\"");
+        assertThat(lines[1]).startsWith("\"" + source.getName() + "\",\"50%_shoot/day 1/take.mov\",\"VIDEO\",\"5000\",\"20");
+        assertThat(lines[3]).contains("\"50%_shoot/=notes, \"\"final\"\".txt\"");
+
+        for (String view : List.of("folders", "trend", "files/export")) {
+            request(get("/api/v1/insights/" + view).param("connectionId", id), outsider, other).andExpect(status().isNotFound());
+            request(get("/api/v1/insights/" + view), operator, other).andExpect(status().isForbidden());
+        }
+        assertThat(export(get("/api/v1/insights/files/export"), outsider, other).split("\r\n")).hasSize(1);
+
+        archiveUnused(new ArchiveUnusedRequest(source.getId(), bucket.getId(), shoot + "/day 1", null, null, 180, null, null, null, null),
+                operator, project).andExpect(status().isAccepted());
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertThat(s3.objects).containsOnlyKeys("50%_shoot/day 1/take.mov"));
+    }
+
+    private String export(MockHttpServletRequestBuilder request, String token, String project) throws Exception {
+        var started = request(request, token, project).andReturn();
+        return mvc.perform(asyncDispatch(started)).andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+    }
+
+    @Test
+    void exportsEveryFileOnceAcrossBatchesOfEqualSizes() throws Exception {
+        var entries = new ArrayList<FileMetadata>();
+        for (int index = 0; index < 2_100; index++) {
+            var entry = new FileMetadata();
+            entry.setConnection(source);
+            entry.setFileName(index + ".mov");
+            entry.setRelativePath(entry.getFileName());
+            entry.setSizeBytes(index < 1_700 ? 10 : 20);
+            entry.setLastModifiedAt(Instant.EPOCH);
+            entries.add(entry);
+        }
+        files.saveAllAndFlush(entries);
+        var output = new java.io.ByteArrayOutputStream();
+        insights.export(new StorageInsightsService.FileFilter(source.getId(), null, null, null, 180, null, FileActivity.ACTIVITY)).writeTo(output);
+        assertThat(output.toString(StandardCharsets.UTF_8).lines().skip(1)).hasSize(2_100).doesNotHaveDuplicates();
+    }
+
+    private static void accessed(Path file, Instant time) throws IOException {
+        Files.getFileAttributeView(file, BasicFileAttributeView.class).setTimes(null, FileTime.from(time), null);
+    }
+
+    @Test
+    void insightsAgeFilesByTheirLastActivityUnlessAskedForModification() throws Exception {
+        String operator = token("activity-operator", "KOONJ_OPERATOR");
+        String project = firstProject(operator);
+        source.setProjectId(UUID.fromString(project));
+        connections.saveAndFlush(source);
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        agedFile("untouched.mov", 1_000, 400);
+        accessed(agedFile("watched.mov", 2_000, 400), now.minus(2, ChronoUnit.DAYS));
+        accessed(agedFile("opened.mov", 4_000, 400), now.minus(200, ChronoUnit.DAYS));
+        // An access older than the last write, as after a copy that preserves times, does not age a file.
+        accessed(agedFile("edited.mov", 8_000, 1), now.minus(300, ChronoUnit.DAYS));
+        ProjectScope.run(UUID.fromString(project), () -> completed(catalog.submit(source.getId())));
+
+        request(get("/api/v1/insights/summary"), operator, project)
+                .andExpect(jsonPath("$.stale.sizeBytes").value(5_000)).andExpect(jsonPath("$.accessTimedFiles").value(4));
+        request(get("/api/v1/insights/summary").param("basis", "MODIFIED"), operator, project)
+                .andExpect(jsonPath("$.stale.sizeBytes").value(7_000)).andExpect(jsonPath("$.accessTimedFiles").value(0));
+        request(get("/api/v1/insights/heatmap"), operator, project)
+                .andExpect(jsonPath("$.rows[0].cells[*].sizeBytes").value(org.hamcrest.Matchers.contains(10_000, 0, 0, 0, 4_000, 1_000)));
+        for (var expected : Map.of("0,15", List.of("edited.mov", "watched.mov"), "180,365", List.of("opened.mov"),
+                "365,36500", List.of("untouched.mov")).entrySet()) {
+            var days = expected.getKey().split(",");
+            request(get("/api/v1/insights/files").param("minAgeDays", days[0]).param("maxAgeDays", days[1]), operator, project)
+                    .andExpect(jsonPath("$.content[*].relativePath").value(org.hamcrest.Matchers.contains(expected.getValue().toArray())));
+        }
+        request(get("/api/v1/insights/files").param("minAgeDays", "365").param("basis", "MODIFIED"), operator, project)
+                .andExpect(jsonPath("$.totalElements").value(3));
+        ProjectScope.run(UUID.fromString(project), () -> {
+            var page = PageRequest.of(0, 10, org.springframework.data.domain.Sort.by("relativePath"));
+            assertThat(catalog.list(null, null, null, now.minus(30, ChronoUnit.DAYS), null, page).content())
+                    .extracting(FileResponse::relativePath).containsExactly("edited.mov", "watched.mov");
+            assertThat(catalog.list(null, null, null, null, now.minus(30, ChronoUnit.DAYS), page).content())
+                    .extracting(FileResponse::relativePath).containsExactly("opened.mov", "untouched.mov");
+        });
+
+        // Files whose storage reports no access time are aged by modification.
+        jdbc.update("update file_metadata set last_accessed_at=null where source_connection_id=?", source.getId());
+        request(get("/api/v1/insights/summary"), operator, project)
+                .andExpect(jsonPath("$.stale.sizeBytes").value(7_000)).andExpect(jsonPath("$.accessTimedFiles").value(0));
+        request(get("/api/v1/insights/files").param("minAgeDays", "180"), operator, project).andExpect(jsonPath("$.totalElements").value(3));
+    }
+
+    @Test
+    void insightsWarnAboutMissingFrozenAndBulkUpdatedAccessTimes() throws Exception {
+        String operator = token("access-operator", "KOONJ_OPERATOR");
+        String outsider = token("access-outsider", "KOONJ_OPERATOR");
+        String project = firstProject(operator);
+        String other = firstProject(outsider);
+        source.setProjectId(UUID.fromString(project));
+        connections.saveAndFlush(source);
+        for (int i = 0; i < 100; i++) agedFile("f" + i + ".txt", 1, 400);
+        ProjectScope.run(UUID.fromString(project), () -> completed(catalog.submit(source.getId())));
+        var midnight = Instant.now().truncatedTo(ChronoUnit.DAYS).minus(20, ChronoUnit.DAYS);
+
+        accessTimes(operator, project).andExpect(jsonPath("$[0].status").value("NOT_UPDATED"))
+                .andExpect(jsonPath("$[0].name").value(source.getName()));
+        jdbc.update("update file_metadata set last_accessed_at=? where source_connection_id=? and relative_path='f1.txt'",
+                midnight.atOffset(java.time.ZoneOffset.UTC), source.getId());
+        accessTimes(operator, project).andExpect(jsonPath("$[0].status").value("RECORDED"));
+        // A backup that ran across midnight.
+        jdbc.update("update file_metadata set last_accessed_at=? where source_connection_id=? and relative_path like 'f_.txt'",
+                midnight.minus(6, ChronoUnit.HOURS).atOffset(java.time.ZoneOffset.UTC), source.getId());
+        jdbc.update("update file_metadata set last_accessed_at=? where source_connection_id=? and relative_path like 'f__.txt'",
+                midnight.plus(18, ChronoUnit.HOURS).atOffset(java.time.ZoneOffset.UTC), source.getId());
+        accessTimes(operator, project).andExpect(jsonPath("$[0].status").value("BULK_READ"))
+                .andExpect(jsonPath("$[0].bulkReadOn").isNotEmpty());
+        request(get("/api/v1/insights/access-times").param("staleDays", "5"), operator, project)
+                .andExpect(jsonPath("$[0].status").value("RECORDED"));
+        jdbc.update("update file_metadata set last_accessed_at=null where source_connection_id=?", source.getId());
+        accessTimes(operator, project).andExpect(jsonPath("$[0].status").value("NOT_REPORTED"));
+        accessTimes(outsider, other).andExpect(jsonPath("$").isEmpty());
+    }
+
+    private ResultActions accessTimes(String token, String project) throws Exception {
+        return request(get("/api/v1/insights/access-times"), token, project).andExpect(status().isOk());
+    }
+
+    @Test
+    void accessTimeChangesKeepArchiveStateAndKoonjsOwnReadsAreIgnored() throws Exception {
+        Path report = agedFile("report", 50, 400);
+        Instant opened = Instant.now().minus(300, ChronoUnit.DAYS).truncatedTo(ChronoUnit.MICROS);
+        Instant archiveRead = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MICROS);
+        accessed(report, opened);
+
+        // A failed archive leaves the file as a candidate. The read gate stands in for the access time its read leaves behind.
+        s3.corruptReads = "report";
+        archiveReading(report, archiveRead, FAILED);
+        completed(catalog.submit(source.getId()));
+        assertThat(entry(source, "report").lastAccessedAt()).isEqualTo(opened);
+
+        s3.corruptReads = null;
+        archiveReading(report, archiveRead.plusSeconds(10), COMPLETED);
+        completed(catalog.submit(bucket.getId()));
+        completed(catalog.submit(source.getId()));
+        var copied = entry(source, "report");
+        assertThat(copied.lastAccessedAt()).isEqualTo(opened);
+        assertThat(copied.storageState()).isEqualTo(StorageState.ARCHIVED_COPY);
+
+        Instant reopened = Instant.now().minusSeconds(5).truncatedTo(ChronoUnit.MICROS);
+        accessed(report, reopened);
+        completed(catalog.submit(source.getId()));
+        assertThat(entry(source, "report").lastAccessedAt()).isEqualTo(reopened);
+        assertThat(entry(source, "report")).usingRecursiveComparison().ignoringFields("lastAccessedAt").isEqualTo(copied);
+    }
+
+    private static ArchiveUnusedRequest unused(StorageConnection from, StorageConnection to, FileCategory category, ArchiveMode mode) {
+        return new ArchiveUnusedRequest(from.getId(), to.getId(), null, category, null, 180, null, null, null, mode);
+    }
+
+    private InsightsResponse.ArchivePreview preview(StorageConnection from, StorageConnection to, FileCategory category) {
+        var previews = insights.archivePreview(new StorageInsightsService.FileFilter(from.getId(), null, category, null, 180, null,
+                FileActivity.ACTIVITY), to == null ? null : to.getId());
+        assertThat(previews).hasSize(1);
+        return previews.getFirst();
+    }
+
+    @Test
+    void archivesTheFilesBehindAnInsightAndSkipsTheOnesUsedSinceTheScan() throws Exception {
+        Path stale = agedFile("old.mov", 3_000, 400);
+        Path edited = agedFile("edited.mov", 2_000, 400);
+        Path watched = agedFile("watched.mov", 1_000, 400);
+        Path recent = agedFile("recent.mov", 500, 10);
+        Path document = agedFile("notes.txt", 100, 400);
+        completed(catalog.submit(source.getId()));
+        assertThat(preview(source, bucket, FileCategory.VIDEO).matching()).isEqualTo(new InsightsResponse.Totals(3, 6_000));
+
+        // The catalog still calls these two stale.
+        agedFile("edited.mov", 2_500, 0);
+        accessed(watched, Instant.now());
+        var job = insights.archive(unused(source, bucket, FileCategory.VIDEO, ArchiveMode.PURGE));
+        completed(job);
+
+        assertThat(jobs.get(job.id()).processedFiles()).isEqualTo(1);
+        assertThat(Files.isSymbolicLink(stale)).isTrue();
+        for (Path kept : List.of(edited, watched, recent, document)) assertThat(Files.isRegularFile(kept, LinkOption.NOFOLLOW_LINKS)).isTrue();
+        assertThat(s3.objects.keySet()).containsExactly("old.mov");
+        assertThat(jobs.events(job.id(), false, PageRequest.ofSize(50)).content())
+                .filteredOn(event -> event.message().startsWith("Skipped")).extracting(JobEventResponse::path)
+                .containsExactlyInAnyOrder("edited.mov", "watched.mov");
+        assertThat(entry(source, "edited.mov").sizeBytes()).isEqualTo(2_500);
+        assertThat(insights.archivePreview(new StorageInsightsService.FileFilter(source.getId(), null, FileCategory.VIDEO, null, 180, null,
+                FileActivity.ACTIVITY), bucket.getId())).isEmpty();
+        assertThatThrownBy(() -> insights.archive(unused(source, bucket, FileCategory.VIDEO, ArchiveMode.PURGE)))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void leavesFilesInPlaceThatAreUsedWhileTheirArchiveJobRuns() throws Exception {
+        agedFile("a.mov", 3_000, 400);
+        agedFile("b.mov", 2_000, 400);
+        Path last = agedFile("c.mov", 1_000, 400);
+        completed(catalog.submit(source.getId()));
+
+        // Two files transfer at a time, so the third waits behind the gate.
+        var gate = s3.blockRead(StoragePaths.ARCHIVE_STAGING_PREFIX, 2);
+        var job = insights.archive(unused(source, bucket, null, ArchiveMode.PURGE));
+        gate.awaitRead();
+        accessed(last, Instant.now());
+        gate.release().countDown();
+
+        assertThat(finished(job).status()).isEqualTo(PARTIAL_FAILURE);
+        assertThat(jobs.get(job.id()).details()).contains("c.mov: File was used after it was selected");
+        assertThat(Files.isRegularFile(last, LinkOption.NOFOLLOW_LINKS)).isTrue();
+        assertThat(s3.objects.keySet()).containsExactlyInAnyOrder("a.mov", "b.mov");
+        assertThat(entry(source, "c.mov").storageState()).isEqualTo(StorageState.LOCAL_ONLY);
+    }
+
+    @Test
+    void archivesAFileAgainAfterAFailureWhoseOnlyReaderWasKoonj() throws Exception {
+        Path file = agedFile("report", 50, 400);
+        completed(catalog.submit(source.getId()));
+        s3.corruptReads = "report";
+        archiveReading(file, Instant.now().truncatedTo(ChronoUnit.MICROS), FAILED);
+
+        s3.corruptReads = null;
+        completed(insights.archive(unused(source, bucket, null, ArchiveMode.COPY)));
+        assertThat(entry(source, "report").storageState()).isEqualTo(StorageState.ARCHIVED_COPY);
+    }
+
+    @Test
+    void capsAnArchiveAtTheLargestFilesAndLeavesOutPathsOfOtherSources() throws Exception {
+        var other = connection(ProviderType.LOCAL, Files.createDirectory(root.resolve("other-root")).toString());
+        var rows = new ArrayList<FileMetadata>();
+        for (int i = 0; i <= StorageInsightsService.MAX_ARCHIVE_FILES; i++) {
+            var row = new FileMetadata();
+            row.setConnection(source);
+            row.setFileName("f" + i);
+            row.setRelativePath("f" + i);
+            row.setSizeBytes(i + 1);
+            row.setLastModifiedAt(Instant.now().minus(400, ChronoUnit.DAYS));
+            // The largest file already failed, so it waits behind the others.
+            if (i == StorageInsightsService.MAX_ARCHIVE_FILES) row.setStorageState(StorageState.FAILED);
+            rows.add(row);
+        }
+        files.saveAll(rows);
+        var capped = preview(source, bucket, null);
+        assertThat(capped.matching()).isEqualTo(new InsightsResponse.Totals(1_001, 501_501));
+        assertThat(capped.batch()).isEqualTo(new InsightsResponse.Totals(1_000, 500_500));
+
+        var claim = new FileMetadata();
+        claim.setConnection(other);
+        claim.setFileName("f9");
+        claim.setRelativePath("f9");
+        claim.setTargetConnection(bucket);
+        claim.setS3Key("f9");
+        files.save(claim);
+        var shared = preview(source, bucket, null);
+        assertThat(shared.blocked()).isEqualTo(new InsightsResponse.Totals(1, 10));
+        assertThat(shared.matching().fileCount()).isEqualTo(1_000);
+        assertThat(preview(source, null, null).matching().fileCount()).isEqualTo(1_001);
+    }
+
+    @Test
+    void archivingFromInsightsNeedsTransferPermissionsAndStaysInTheProject() throws Exception {
+        String operator = token("bulk-operator", "KOONJ_OPERATOR");
+        String viewer = token("bulk-viewer", "KOONJ_VIEWER");
+        String outsider = token("bulk-outsider", "KOONJ_OPERATOR");
+        String project = firstProject(operator);
+        String other = firstProject(outsider);
+        firstProject(viewer);
+        jdbc.update("insert into project_membership(id, project_id, account_subject, role) values(?,?,?,?)",
+                UUID.randomUUID(), UUID.fromString(project), "oidc:" + viewer, "MEMBER");
+        source.setProjectId(UUID.fromString(project));
+        bucket.setProjectId(UUID.fromString(project));
+        connections.saveAllAndFlush(List.of(source, bucket));
+        Path file = agedFile("old.mov", 10, 400);
+        ProjectScope.run(UUID.fromString(project), () -> completed(catalog.submit(source.getId())));
+        var copy = unused(source, bucket, null, ArchiveMode.COPY);
+
+        archiveUnused(copy, viewer, project).andExpect(status().isForbidden());
+        archiveUnused(unused(source, bucket, null, ArchiveMode.PURGE), operator, project).andExpect(status().isForbidden());
+        archiveUnused(copy, outsider, other).andExpect(status().isNotFound());
+        archiveUnused(new ArchiveUnusedRequest(source.getId(), bucket.getId(), null, null, null, null, null, null, null, null), operator, project)
+                .andExpect(status().isBadRequest());
+        archiveUnused(new ArchiveUnusedRequest(source.getId(), bucket.getId(), null, null, null, 180, null, null, "GLACIER", null), operator, project)
+                .andExpect(status().isBadRequest());
+        request(get("/api/v1/insights/archive-preview").param("minAgeDays", "180").param("targetConnectionId", bucket.getId().toString()),
+                outsider, other).andExpect(status().isNotFound());
+        request(get("/api/v1/insights/archive-preview").param("minAgeDays", "180"), outsider, other).andExpect(jsonPath("$").isEmpty());
+        request(get("/api/v1/insights/archive-preview"), operator, project).andExpect(status().isBadRequest());
+        assertThat(s3.objects).isEmpty();
+
+        request(get("/api/v1/insights/archive-preview").param("minAgeDays", "180"), operator, project)
+                .andExpect(jsonPath("$[0].name").value(source.getName())).andExpect(jsonPath("$[0].batch.fileCount").value(1));
+        archiveUnused(copy, operator, project).andExpect(status().isAccepted()).andExpect(jsonPath("$.archiveMode").value("COPY"));
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertThat(s3.objects).containsKey("old.mov"));
+        assertThat(file).exists();
+    }
+
+    private ResultActions archiveUnused(ArchiveUnusedRequest body, String token, String project) throws Exception {
+        return request(post("/api/v1/insights/archive").contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(body)), token, project);
+    }
+
+    private void archiveReading(Path file, Instant accessTime, TransferJob.Status expected) throws IOException {
+        var gate = s3.blockRead(StoragePaths.ARCHIVE_STAGING_PREFIX);
+        var job = transfers.submit(ARCHIVE, request(source, bucket, ArchiveMode.COPY, false));
+        gate.awaitRead();
+        accessed(file, accessTime);
+        gate.release().countDown();
+        assertThat(finished(job).status()).isEqualTo(expected);
+    }
+
+    private Path agedFile(String path, int size, int days) throws IOException {
+        return agedFile(path, size, Instant.now().minus(days, ChronoUnit.DAYS));
+    }
+
+    /** A file last modified and last read at the same time. */
+    private Path agedFile(String path, int size, Instant time) throws IOException {
+        Path file = root.resolve(path);
+        Files.createDirectories(file.getParent());
+        Files.write(file, new byte[size]);
+        var modified = FileTime.from(time);
+        Files.getFileAttributeView(file, BasicFileAttributeView.class).setTimes(modified, modified, null);
+        return file;
     }
 
     @Test

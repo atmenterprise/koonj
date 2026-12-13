@@ -70,16 +70,7 @@ public class FileTransferService {
     public JobResponse submit(Operation operation, TransferRequest request) {
         Endpoints endpoints = endpoints(operation, request.sourceConnectionId(), request.targetConnectionId());
         boolean archive = operation == Operation.ARCHIVE;
-        String storageClass = request.storageClass() == null || request.storageClass().isBlank() ? null
-                : request.storageClass().strip().toUpperCase(Locale.ROOT);
-        if (storageClass != null && !storageClass.matches("[A-Z][A-Z0-9_]{0,63}")) {
-            throw new IllegalArgumentException("Invalid storage class");
-        }
-        // Archive reads every object back to verify its SHA-256, so it cannot write to a tier that needs a restore.
-        if (archive && storageClass != null && endpoints.writer().capabilities().coldTiers()
-                && RESTORE_REQUIRED.contains(storageClass)) {
-            throw new IllegalArgumentException("Archive requires a storage class available for immediate SHA-256 verification");
-        }
+        String storageClass = storageClass(request.storageClass(), archive, endpoints);
         Map<String, String> restorePaths = new HashMap<>();
         Set<String> paths = new LinkedHashSet<>();
         Set<String> targetFolders = new LinkedHashSet<>();
@@ -108,9 +99,33 @@ public class FileTransferService {
         Set<String> requestedPaths = new LinkedHashSet<>();
         java.util.stream.Stream.concat(paths.stream(), targetFolders.stream())
                 .map(path -> path.isEmpty() ? "/" : path).forEach(requestedPaths::add);
-        var plan = new TransferPlan(storageClass, List.copyOf(paths), List.copyOf(targetFolders), restorePaths, exactPaths, null);
+        var plan = new TransferPlan(storageClass, List.copyOf(paths), List.copyOf(targetFolders), restorePaths, exactPaths, null, null);
         TransferJob job = jobs.create(operation, request.sourceConnectionId(), request.targetConnectionId(),
                 List.copyOf(requestedPaths), request.archiveMode(), request.deleteFromTarget(), JobService.BACKGROUND, plan, null);
+        JobResponse accepted = JobResponse.from(job);
+        execute(job);
+        return accepted;
+    }
+
+    private static String storageClass(String requested, boolean archive, Endpoints endpoints) {
+        String storageClass = requested == null || requested.isBlank() ? null : requested.strip().toUpperCase(Locale.ROOT);
+        if (storageClass != null && !storageClass.matches("[A-Z][A-Z0-9_]{0,63}")) {
+            throw new IllegalArgumentException("Invalid storage class");
+        }
+        // Archive reads every object back to verify its SHA-256, so it cannot write to a tier that needs a restore.
+        if (archive && storageClass != null && endpoints.writer().capabilities().coldTiers()
+                && RESTORE_REQUIRED.contains(storageClass)) {
+            throw new IllegalArgumentException("Archive requires a storage class available for immediate SHA-256 verification");
+        }
+        return storageClass;
+    }
+
+    /** Archives cataloged files that were selected by age. Files used since are skipped when the job reaches them. */
+    JobResponse archiveUnused(UUID sourceId, UUID targetId, List<String> paths, String storageClass, ArchiveMode mode,
+                              TransferPlan.Unused unused) {
+        var endpoints = endpoints(Operation.ARCHIVE, sourceId, targetId);
+        var plan = new TransferPlan(storageClass(storageClass, true, endpoints), paths, List.of(), Map.of(), Set.copyOf(paths), null, unused);
+        TransferJob job = jobs.create(Operation.ARCHIVE, sourceId, targetId, paths, mode, false, JobService.BACKGROUND, plan, null);
         JobResponse accepted = JobResponse.from(job);
         execute(job);
         return accepted;
@@ -132,7 +147,7 @@ public class FileTransferService {
         String key = resolveFileId(Operation.RECALL, endpoints, file, new HashMap<>());
         TransferJob job = jobs.interactiveJob(fileId, true);
         if (job == null) {
-            var plan = new TransferPlan("STANDARD", List.of(key), List.of(), Map.of(key, file.getRelativePath()), Set.of(key), fileId);
+            var plan = new TransferPlan("STANDARD", List.of(key), List.of(), Map.of(key, file.getRelativePath()), Set.of(key), fileId, null);
             Instant submittedAt = Instant.now();
             try {
                 job = jobs.create(Operation.RECALL, endpoints.source().getId(), endpoints.target().getId(),
@@ -307,6 +322,7 @@ public class FileTransferService {
                 throw new IllegalArgumentException("Several archive keys resolve to the same mounted path: " + path);
             }
         });
+        int skipped = 0;
         for (String path : plan.sourcePaths()) {
             jobs.checkpoint(job);
             if (handled.failedSelections().contains(path)) continue;
@@ -318,13 +334,17 @@ public class FileTransferService {
                 }
                 Optional<ScannedFileInfo> file = exact(endpoints.reader(), endpoints.source(), path)
                         .filter(item -> item.entryType() == EntryType.FILE);
-                if (file.isPresent()) selectedFiles.put(path, file.get());
+                if (file.isPresent() && plan.unused() != null && usedSince(plan.unused(), endpoints.source(), file.get())) {
+                    if (skipUsed(job, endpoints.source(), file.get())) skipped++;
+                } else if (file.isPresent()) selectedFiles.put(path, file.get());
                 else if (plan.exactPaths().contains(path)) unavailable.put(path, "No regular files found");
                 else folders.putIfAbsent(path.isEmpty() ? "" : path + "/", path);
             } catch (IOException | software.amazon.awssdk.core.exception.SdkException failure) {
                 unavailable.put(path, StorageErrors.describe(failure));
             }
         }
+
+        jobs.skipped(job, skipped);
 
         var selection = new Selection(job, endpoints, plan, footprint, restorePaths, restoreKeys, mountedFolders,
                 unavailable, folders, selectedFiles, handled);
@@ -339,6 +359,17 @@ public class FileTransferService {
             batch.submitDiscovered();
             batch.reconcilePlan();
         }
+    }
+
+    private boolean usedSince(TransferPlan.Unused unused, StorageConnection source, ScannedFileInfo found) {
+        return FileActivity.usedSince(unused, found, catalog.entry(source, found.relativePath()));
+    }
+
+    /** Updates the catalog so that the file is no longer offered. Returns false if an earlier run of the job did. */
+    private boolean skipUsed(TransferJob job, StorageConnection source, ScannedFileInfo found) {
+        if (!catalog.refresh(catalog.entry(source, found.relativePath()), found)) return false;
+        jobs.log(job.getId(), Instant.now(), JobEvent.Level.INFO, found.relativePath(), "Skipped because the file was used since the last scan");
+        return true;
     }
 
     private record Selection(TransferJob job, Endpoints endpoints, TransferPlan plan, TransferReservations.Footprint footprint,
@@ -444,6 +475,18 @@ public class FileTransferService {
                         .orElseThrow(() -> new IOException("Archive object was not found"));
                 movement.setSizeBytes(found.sizeBytes());
             }
+            var unused = job.getPlan().unused();
+            if (unused != null) {
+                // Earlier files in the job can take hours, so the first check may be old by now.
+                found = exact(endpoints.reader(), endpoints.source(), found.relativePath())
+                        .filter(file -> file.entryType() == EntryType.FILE)
+                        .orElseThrow(() -> new IOException("Source file was removed after it was selected"));
+                movement.setSizeBytes(found.sizeBytes());
+                if (usedSince(unused, endpoints.source(), found)) {
+                    catalog.refresh(catalog.entry(endpoints.source(), found.relativePath()), found);
+                    throw new IOException("File was used after it was selected, so it was left in place");
+                }
+            }
             if (archive) archive(endpoints, found, storageClass, job.getArchiveMode(), movement);
             else recall(endpoints, found, targetPath, job.isDeleteFromTarget(), movement);
             return found.sizeBytes();
@@ -531,6 +574,8 @@ public class FileTransferService {
 
         FileMetadata local = catalog.entry(mounted, path);
         CatalogScanService.updatePhysical(local, found);
+        // Seen before the archive reads the file, so this is still someone else's access.
+        CatalogScanService.recordAccess(local, found);
         local.setStorageState(StorageState.ARCHIVING);
         local.setErrorMessage(null);
         files.save(local);
@@ -593,7 +638,7 @@ public class FileTransferService {
             } else {
                 ScannedFileInfo physical = exact(source, mounted, path).filter(item -> item.entryType() == EntryType.FILE)
                         .orElseThrow(() -> new IOException("Source file disappeared during archive"));
-                if (!Objects.equals(physical, found)) throw new IOException("Source changed during archive");
+                if (!physical.samePhysical(found)) throw new IOException("Source changed during archive");
                 recordArchive(local, bucket, object, physical, checksum, mode, movement);
             }
         } catch (IOException | RuntimeException failure) {
@@ -633,6 +678,7 @@ public class FileTransferService {
             files.save(target);
 
             CatalogScanService.updatePhysical(local, physicalSource);
+            CatalogScanService.recordOwnRead(local, physicalSource);
             local.setTargetConnection(bucket);
             local.setS3Key(object.relativePath());
             local.setS3StorageClass(object.storageClass());
@@ -701,6 +747,7 @@ public class FileTransferService {
                         transaction.executeWithoutResult(status -> {
                             FileMetadata file = catalog.entry(mounted, path);
                             CatalogScanService.updatePhysical(file, restored);
+                            CatalogScanService.recordAccess(file, restored);
                             file.setStorageState(StorageState.LOCAL_ONLY);
                             file.setErrorMessage(null);
                             file.setChecksumSha256(checksum);
@@ -751,6 +798,7 @@ public class FileTransferService {
             if (file.getEntryType() != EntryType.SYMLINK
                     || !Objects.equals(file.getSymlinkTarget(), physical.get().symlinkTarget())) {
                 CatalogScanService.updatePhysical(file, physical.get());
+                CatalogScanService.recordOwnRead(file, physical.get());
             }
             file.setStorageState(StorageState.FAILED);
             file.setErrorMessage(StorageErrors.describe(failure));

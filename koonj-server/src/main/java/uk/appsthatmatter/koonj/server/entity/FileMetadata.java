@@ -27,6 +27,9 @@ public class FileMetadata {
     private String relativePath;
     @Column(nullable = false, columnDefinition = "text")
     private String fileName;
+    /** Lower-case file extension, empty when the name has none, or {@code null} until the file is next scanned. */
+    @Column(length = 16)
+    private String extension;
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 16)
     @ColumnDefault("'FILE'")
@@ -43,6 +46,10 @@ public class FileMetadata {
     @Column(name = "s3_storage_class")
     private String s3StorageClass = "STANDARD";
     private Instant lastModifiedAt;
+    /** When someone last read the file, or {@code null} when the storage does not report it. Excludes Koonj's own reads. */
+    private Instant lastAccessedAt;
+    /** The access time Koonj's own last read left on the file, which scans ignore. */
+    private Instant koonjAccessedAt;
     private Instant archivedAt;
     @Column(columnDefinition = "text")
     private String errorMessage;

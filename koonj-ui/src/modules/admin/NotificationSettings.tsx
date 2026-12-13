@@ -95,7 +95,7 @@ export function ChannelEditor({ channel, emailOnly, onSaved, close }: {
       {!emailOnly && <><label className="notification-wide">Admin recipients
         <textarea name="adminRecipients" rows={2} defaultValue={channel?.adminRecipients?.join('\n')}
           placeholder="One email address per line" />
-        <small>Used for quota and license alerts. Job emails go to the job owner.</small>
+        <small>Used for quota, license and stale data alerts. Job emails go to the job owner.</small>
       </label>
       <label className="notification-wide">Subject template<input name="subjectTemplate" maxLength={250}
         defaultValue={channel?.subjectTemplate ?? ''} placeholder="{title}" /></label>
@@ -132,6 +132,7 @@ const thresholdFields: Record<NotificationEvent, { name: keyof Thresholds; label
   TRANSFER_FAILED: [{ name: 'failureCount', label: 'File failures per job', min: 1, hint: '1 by default' }],
   QUOTA_THRESHOLD: [{ name: 'warningPercent', label: 'Quota warning (%)', min: 1, max: 100, hint: '80 by default' }],
   LICENSE_ALERT: [{ name: 'expiryWarningDays', label: 'Days before expiry', min: 0, max: 3650, hint: '30 by default' }],
+  STALE_DATA: [{ name: 'bytes', label: 'Minimum stale bytes', min: 1, hint: '1 TB by default' }],
 }
 
 function RuleEditor({ rule, channels, close }: { rule?: NotificationRule; channels: NotificationChannel[]; close: () => void }) {
@@ -164,12 +165,15 @@ function RuleEditor({ rule, channels, close }: { rule?: NotificationRule; channe
           defaultValue={rule?.thresholdConfig[field.name] ?? ''} placeholder={field.hint} />
       </label>)}
       {type !== 'LARGE_BATCH_COMPLETED' && <label>Cooldown (minutes)
-        <input type="number" name="cooldownMinutes" min={1} max={43200} placeholder="60 by default"
+        <input type="number" name="cooldownMinutes" min={1} max={43200} placeholder={type === 'STALE_DATA' ? '10,080 (1 week) by default' : '60 by default'}
           defaultValue={rule?.thresholdConfig.cooldownMinutes ?? ''} />
       </label>}
       <label className="notification-check"><input name="enabled" type="checkbox" defaultChecked={rule?.enabled ?? true} /> Enabled</label>
       {type === 'LARGE_BATCH_COMPLETED' && <small className="notification-wide">
         Either threshold can trigger the rule. Enter one value to use only that threshold. Leave both blank to use both defaults.
+      </small>}
+      {type === 'STALE_DATA' && <small className="notification-wide">
+        Alerts when a project holds at least this much data that nobody has used for 180 days.
       </small>}
     </fieldset>
     <fieldset className="notification-channel-options" disabled={mutation.isPending}>

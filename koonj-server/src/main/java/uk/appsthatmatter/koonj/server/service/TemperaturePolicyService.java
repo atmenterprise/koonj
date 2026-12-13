@@ -16,7 +16,14 @@ public class TemperaturePolicyService {
         this.settings = settings;
     }
 
-    public record Thresholds(int hotDays, int coldDays) {}
+    public enum Temperature { HOT, WARM, COLD }
+
+    public record Thresholds(int hotDays, int coldDays) {
+        /** The temperature of a file that is at least {@code ageDays} old. */
+        public Temperature at(int ageDays) {
+            return ageDays < hotDays ? Temperature.HOT : ageDays < coldDays ? Temperature.WARM : Temperature.COLD;
+        }
+    }
 
     public Thresholds current() {
         var projectId = ProjectScope.id();

@@ -10,6 +10,7 @@ import { jobHistoryKey, jobPollingInterval, queryKeys, transferJobsOptions } fro
 import { catalogTablePage, connectorLabel, isObjectStorage } from './mappers'
 import { connectorService } from './services/connectorService'
 import { catalogService } from './services/catalogService'
+import { insightsService } from './services/insightsService'
 import { connectionService } from './services/connectionService'
 import { transferService } from './services/transferService'
 import type { ArchiveRequest, FileMetadataDTO, PageResponse, RecallRequest, TransferJobDTO } from './types'
@@ -17,7 +18,7 @@ import type { ArchiveRequest, FileMetadataDTO, PageResponse, RecallRequest, Tran
 const file: FileMetadataDTO = {
   id: 'file-id', connectionId: 'local-id', entryType: 'FILE', symlinkTarget: null, targetConnectionId: null, relativePath: 'docs/report.txt',
   fileName: 'report.txt', sizeBytes: 1200, checksumSha256: null, storageState: 'LOCAL_ONLY', s3Key: null,
-  s3StorageClass: 'STANDARD', lastModifiedAt: '2026-11-20T16:00:00Z', archivedAt: null, errorMessage: null,
+  s3StorageClass: 'STANDARD', lastModifiedAt: '2026-11-20T16:00:00Z', lastAccessedAt: null, archivedAt: null, errorMessage: null,
 }
 const job: TransferJobDTO = {
   id: 'job-id', operation: 'ARCHIVE', status: 'PENDING', sourceConnectionId: 'local-id', targetConnectionId: 's3-id',
@@ -39,6 +40,40 @@ it('reads storage status without invoking the manual write probe', async () => {
   mock.onGet('/connections/local-id/status').reply(200, result)
   expect(await connectionService.getStatus('local-id')).toEqual(result)
   expect(mock.history.post).toHaveLength(0)
+})
+
+it('reads insights with the filters the server expects', async () => {
+  const totals = { fileCount: 2, sizeBytes: 7000 }
+  const heatmap = { staleDays: 90, buckets: [{ minDays: 0, maxDays: null, temperature: 'HOT' }], rows: [{ key: 'VIDEO', label: 'Video', cells: [totals] }] }
+  mock.onGet('/insights/heatmap', { params: { connectionId: 'local-id', staleDays: 90, basis: 'ACTIVITY', rows: 'TYPE' } }).reply(200, heatmap)
+  expect(await insightsService.getHeatmap({ connectionId: 'local-id', staleDays: 90, basis: 'ACTIVITY', rows: 'TYPE' })).toEqual(heatmap)
+  const params = { category: 'VIDEO', sizeBand: 'OVER_10_GB', minAgeDays: 180, maxAgeDays: 365, basis: 'MODIFIED', page: 0, size: 25 } as const
+  mock.onGet('/insights/files', { params }).reply(200, { content: [file], page: 0, size: 25, totalElements: 1, totalPages: 1 })
+  expect((await insightsService.getFiles(params)).content).toEqual([file])
+  const access = [{ connectionId: 'local-id', name: 'NAS', status: 'BULK_READ', bulkReadOn: '2026-11-20' }]
+  mock.onGet('/insights/access-times', { params: { staleDays: 90 } }).reply(200, access)
+  expect(await insightsService.getAccessTimes(90)).toEqual(access)
+  const scope = { connectionId: 'local-id', staleDays: 180, basis: 'ACTIVITY' } as const
+  const folders = { folders: [{ connectionId: 'local-id', path: 'shoots/2021', name: '2021', source: totals, stale: totals }], truncated: false }
+  mock.onGet('/insights/folders', { params: { ...scope, folder: 'shoots' } }).reply(200, folders)
+  expect(await insightsService.getFolders({ ...scope, folder: 'shoots' })).toEqual(folders)
+  const trend = [{ day: '2026-12-01', source: totals, stale: totals }]
+  mock.onGet('/insights/trend', { params: scope }).reply(200, trend)
+  expect(await insightsService.getTrend(scope)).toEqual(trend)
+  const filter = { connectionId: 'local-id', folder: 'shoots', minAgeDays: 180, basis: 'ACTIVITY' } as const
+  mock.onGet('/insights/files/export', { params: filter }).reply(200, 'csv')
+  expect(await insightsService.exportFiles(filter)).toBe('csv')
+})
+
+it('archives an insight by filter without sending a file list', async () => {
+  const filter = { category: 'VIDEO', minAgeDays: 180, basis: 'ACTIVITY' } as const
+  const preview = [{ connectionId: 'local-id', name: 'NAS', matching: { fileCount: 2, sizeBytes: 7000 },
+    batch: { fileCount: 2, sizeBytes: 7000 }, blocked: { fileCount: 0, sizeBytes: 0 } }]
+  mock.onGet('/insights/archive-preview', { params: { ...filter, targetConnectionId: 's3-id' } }).reply(200, preview)
+  expect(await insightsService.getArchivePreview({ ...filter, targetConnectionId: 's3-id' })).toEqual(preview)
+  const payload = { ...filter, sourceConnectionId: 'local-id', targetConnectionId: 's3-id', archiveMode: 'PURGE' } as const
+  mock.onPost('/insights/archive', payload).reply(202, job)
+  expect(await insightsService.archiveUnused(payload)).toEqual(job)
 })
 
 describe('catalog API', () => {

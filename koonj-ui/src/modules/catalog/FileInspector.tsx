@@ -13,7 +13,7 @@ import { SymlinkTarget } from './SymlinkTarget'
 import { ReadOnlyMetadata } from './MetadataForm'
 import MetadataEditor, { MetadataTags } from './MetadataEditor'
 import { useSaveCatalogMetadata, type metadataFor } from './catalogMetadata'
-import { fileAge, temperatureOf } from './fileDates'
+import { fileAge, lastActivity, temperatureOf } from './fileDates'
 
 const FileLineage = lazy(() => import('./FileLineage'))
 
@@ -52,7 +52,7 @@ export function FileInspector({ variant = 'dialog', file, target, location, conn
   const source = connections.find(connection => connection.id === file?.connectionId) ?? location
   const archive = connections.find(connection => connection.id === file?.targetConnectionId)
   const bucket = archive ?? (isObjectStorage(source) ? source : undefined)
-  const temperature = temperatureOf(file?.lastModifiedAt, temperaturePolicy)
+  const temperature = temperatureOf(lastActivity(file), temperaturePolicy)
   const physical = attributes.data
   const fields: (readonly [string, ReactNode])[] = file ? [
     ['Relative path', file.relativePath],
@@ -63,7 +63,7 @@ export function FileInspector({ variant = 'dialog', file, target, location, conn
     ['Storage class', file.s3Key ? file.s3StorageClass : null],
     ['Created', dateTime(physical?.createdAt)],
     ['Modified', dateTime(file.lastModifiedAt)],
-    ['Last accessed', dateTime(physical?.lastAccessedAt)],
+    ['Last accessed', dateTime(physical?.lastAccessedAt ?? file.lastAccessedAt)],
     ['File age', fileAge(physical?.createdAt, file.lastModifiedAt)],
     ['Temperature', temperature && <Badge tone={temperatureTone[temperature]}>{temperature}</Badge>],
     ['Archived', file.archivedAt ? date(file.archivedAt) : null],

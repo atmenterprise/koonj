@@ -14,6 +14,7 @@ import { cn } from '../lib/utils'
 import { LoadingRows } from '../shared/ui/feedback'
 
 const AuditLogPage = lazy(() => import('../modules/activity/AuditLogPage'))
+const InsightsPage = lazy(() => import('../modules/insights/InsightsPage'))
 const StorageStatusPage = lazy(() => import('../modules/storage/StorageStatusPage'))
 const AdminPage = lazy(() => import('../modules/admin/AdminPage'))
 const IntegrationPage = lazy(() => import('../modules/integration/IntegrationPage'))
@@ -27,6 +28,7 @@ import { ProjectSettings } from '../modules/admin/ProjectSettings'
 const pages = [
   { path: '/Home', title: 'Home', icon: 'home', access: [] },
   { path: '/explorer', title: 'Catalog', icon: 'folder', access: ['CATALOG_VIEW'] },
+  { path: '/insights', title: 'Insights', icon: 'thermometer', access: ['CATALOG_VIEW'] },
   { path: '/activities', title: 'Activity log', shortTitle: 'Activity', icon: 'activity', access: ['ACTIVITY_VIEW'] },
   { path: '/storage', title: 'Storage Status', shortTitle: 'Storage', icon: 'drive', access: ['STORAGE_VIEW'] },
   { path: '/management', title: 'Management', icon: 'server', access: ['STORAGE_MANAGE', 'POLICY_MANAGE'] },
@@ -122,11 +124,11 @@ export default function Console({ project, projects, onProjectSwitch, refreshMem
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  function navigate(next: string) {
+  function navigate(next: string, options?: { keepScroll?: boolean }) {
     if (next === location) return
     window.history.pushState(null, '', next)
     setLocation(next)
-    window.scrollTo(0, 0)
+    if (!options?.keepScroll) window.scrollTo(0, 0)
   }
 
   return <TooltipProvider delayDuration={200}><div style={{ '--sidebar-width': collapsed ? '60px' : '240px' } as CSSProperties}
@@ -203,6 +205,9 @@ export default function Console({ project, projects, onProjectSwitch, refreshMem
           </Suspense>
           : page.path === '/management' ? <Suspense fallback={<LoadingRows label="Loading management" />}>
             <ManagementPage section={params.get('section')} navigate={navigate} />
+          </Suspense>
+          : page.path === '/insights' ? <Suspense fallback={<LoadingRows label="Loading insights" />}>
+            <InsightsPage query={query ?? ''} navigate={navigate} />
           </Suspense>
           : page.path === '/storage' ? <Suspense fallback={<LoadingRows label="Loading storage status" />}>
             <StorageStatusPage />

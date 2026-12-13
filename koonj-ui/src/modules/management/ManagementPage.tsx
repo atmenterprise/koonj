@@ -24,7 +24,7 @@ function TemperatureTimeline({ hot, cold }: { hot: number; cold: number }) {
       <span className="flex flex-1 items-center bg-tone-blue-bg px-2.5 text-tone-blue-fg">COLD</span>
     </div>
     <div className="relative h-4 text-[11px] text-muted-foreground tabular-nums">
-      <span className="absolute left-0">Modified today</span>
+      <span className="absolute left-0">Active today</span>
       {valid && <>
         <span className="absolute -translate-x-1/2" style={{ left: hotWidth + '%' }}>{hot}d</span>
         <span className="absolute -translate-x-1/2" style={{ left: hotWidth + warmWidth + '%' }}>{cold}d</span>
@@ -53,7 +53,7 @@ function TemperatureEditor({ policy }: { policy: TemperaturePolicy }) {
   const field = 'h-9 w-full px-3 tabular-nums'
 
   return <form onSubmit={submit}>
-    <Card title="File temperature" description="Classify files by the time since they were last modified. The policy applies across the Catalog and helps you spot data to archive."
+    <Card title="File temperature" description="Classify files by the time since they were last read or modified. Storage that does not report reads uses the modified date. The policy applies across the Catalog and helps you spot data to archive."
       footer={<>
         <span role="status" className={save.isError || !valid ? 'text-error' : save.isSuccess ? 'text-positive' : undefined}>
           {save.isError ? save.error.message : !valid ? 'Enter whole days with the warm threshold below the cold threshold.'
