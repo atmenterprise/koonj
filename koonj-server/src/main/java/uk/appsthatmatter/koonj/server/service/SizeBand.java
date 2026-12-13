@@ -1,9 +1,7 @@
 package uk.appsthatmatter.koonj.server.service;
 
-import java.util.Arrays;
-import java.util.List;
-
-/** File size ranges in decimal units, smallest first. The upper limit is exclusive. */
+/** File size ranges in decimal units, smallest first. The upper limit is exclusive. The query in
+ * {@link StorageInsightsService} repeats these limits. */
 public enum SizeBand {
     UNDER_1_MB(0, 1_000_000L, "Under 1 MB"),
     UNDER_100_MB(1_000_000L, 100_000_000L, "1–100 MB"),
@@ -20,7 +18,4 @@ public enum SizeBand {
         this.maxBytes = maxBytes;
         this.label = label;
     }
-
-    /** The lower limits of every band after the first. */
-    static List<Long> boundaries() { return Arrays.stream(values()).skip(1).map(band -> band.minBytes).toList(); }
 }

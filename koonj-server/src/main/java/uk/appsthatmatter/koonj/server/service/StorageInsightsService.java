@@ -24,6 +24,7 @@ import uk.appsthatmatter.koonj.server.repository.StorageConnectionRepository;
 import uk.appsthatmatter.koonj.server.security.ProjectScope;
 
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -36,8 +37,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
 import java.util.UUID;
-import java.util.stream.Collectors;
-import java.util.stream.IntStream;
 
 /**
  * Finds cold and stale files that could be archived. Files are aged by their last modification, the same basis as the
@@ -49,11 +48,36 @@ public class StorageInsightsService {
     private static final List<StorageState> CANDIDATES = List.of(StorageState.LOCAL_ONLY, StorageState.FAILED);
     private static final List<Integer> AGE_STEPS = List.of(90, 180, 365);
     private static final int UNDATED = -1;
+    /** The age steps, both temperature thresholds and the stale period. */
+    private static final int MAX_AGE_LIMITS = 6;
+    private static final OffsetDateTime NEVER = OffsetDateTime.of(1, 1, 1, 0, 0, 0, 0, ZoneOffset.UTC);
     private static final int SHOWN_EXTENSIONS = 3;
+
+    /**
+     * Buckets are computed in a subquery so that the bound dates are not repeated in the grouping. Size limits match
+     * {@link SizeBand}. Objects in an archive bucket ({@code ARCHIVED}) are copies, not source data.
+     */
+    private static final String GROUPS = """
+            select connection_id, extension, age, size_band, storage_state, count(*) as files, sum(size_bytes) as bytes
+            from (
+                select f.source_connection_id as connection_id, f.extension, f.storage_state, f.size_bytes,
+                    case when f.last_modified_at is null then -1
+                        when f.last_modified_at <= ? then 6 when f.last_modified_at <= ? then 5
+                        when f.last_modified_at <= ? then 4 when f.last_modified_at <= ? then 3
+                        when f.last_modified_at <= ? then 2 when f.last_modified_at <= ? then 1 else 0 end as age,
+                    case when f.size_bytes >= 10000000000 then 'OVER_10_GB' when f.size_bytes >= 1000000000 then 'UNDER_10_GB'
+                        when f.size_bytes >= 100000000 then 'UNDER_1_GB' when f.size_bytes >= 1000000 then 'UNDER_100_MB'
+                        else 'UNDER_1_MB' end as size_band
+                from file_metadata f join storage_connections c on c.id = f.source_connection_id
+                where c.project_id = ? and c.active = true and c.role <> 'TARGET' and f.entry_type = 'FILE'
+                    and f.storage_state not in ('PURGED_LOCAL', 'ARCHIVED') and (? or c.id = ?)
+            ) bucketed
+            group by connection_id, extension, age, size_band, storage_state
+            """;
 
     public enum Dimension { TYPE, SIZE, LOCATION }
 
-    private record Group(UUID connectionId, String extension, int age, int size, StorageState state, Totals totals) {
+    private record Group(UUID connectionId, String extension, int age, SizeBand size, StorageState state, Totals totals) {
         boolean candidate() { return CANDIDATES.contains(state); }
     }
 
@@ -123,7 +147,7 @@ public class StorageInsightsService {
             if (!group.candidate() || group.age() == UNDATED) continue;
             String key = switch (dimension) {
                 case TYPE -> FileCategory.of(group.extension()).name();
-                case SIZE -> SizeBand.values()[group.size()].name();
+                case SIZE -> group.size().name();
                 case LOCATION -> group.connectionId().toString();
             };
             Totals[] row = cells.computeIfAbsent(key, ignored -> {
@@ -194,37 +218,22 @@ public class StorageInsightsService {
     }
 
     /**
-     * Totals of the regular files on the project's active sources. {@code age} and {@code size} count how many boundaries
-     * a file has reached, so they index the buckets between them.
+     * Totals of the regular files on the project's active sources. {@code age} counts how many of the limits a file has
+     * reached, so it indexes the buckets between them.
      */
     private List<Group> groups(UUID connectionId, List<Integer> ageLimits) {
         if (connectionId != null) connections.get(connectionId);
         Instant now = Instant.now();
         var arguments = new ArrayList<Object>();
-        // Oldest first: the first matching boundary is the highest one reached.
-        String age = IntStream.iterate(ageLimits.size(), index -> index > 0, index -> index - 1).mapToObj(index -> {
-            arguments.add(now.minus(ageLimits.get(index - 1), ChronoUnit.DAYS).atOffset(ZoneOffset.UTC));
-            return " when f.last_modified_at <= ? then " + index;
-        }).collect(Collectors.joining());
-        var sizes = SizeBand.boundaries();
-        String size = IntStream.iterate(sizes.size(), index -> index > 0, index -> index - 1)
-                .mapToObj(index -> " when f.size_bytes >= " + sizes.get(index - 1) + " then " + index).collect(Collectors.joining());
+        // Oldest first: the first limit that matches is the highest one reached. Unused limits are never reached.
+        for (int index = MAX_AGE_LIMITS; index > 0; index--) {
+            arguments.add(index > ageLimits.size() ? NEVER : now.minus(ageLimits.get(index - 1), ChronoUnit.DAYS).atOffset(ZoneOffset.UTC));
+        }
         arguments.add(ProjectScope.id());
-        if (connectionId != null) arguments.add(connectionId);
-        // Buckets are computed in a subquery so that the bound dates are not repeated in the grouping.
-        return jdbc.query("select connection_id, extension, age, size_band, storage_state, count(*) as files, sum(size_bytes) as bytes from ("
-                        + "select f.source_connection_id as connection_id, f.extension, f.storage_state, f.size_bytes, "
-                        + "case when f.last_modified_at is null then " + UNDATED + age + " else 0 end as age, "
-                        + "case" + size + " else 0 end as size_band "
-                        + "from file_metadata f join storage_connections c on c.id = f.source_connection_id "
-                        + "where c.project_id = ? and c.active = true and c.role <> 'TARGET' and f.entry_type = 'FILE' "
-                        // Objects in an archive bucket are copies, not source data.
-                        + "and f.storage_state not in ('PURGED_LOCAL', 'ARCHIVED')"
-                        + (connectionId == null ? "" : " and c.id = ?")
-                        + ") bucketed group by connection_id, extension, age, size_band, storage_state",
-                (row, index) -> new Group(row.getObject("connection_id", UUID.class), row.getString("extension"), row.getInt("age"),
-                        row.getInt("size_band"), StorageState.valueOf(row.getString("storage_state")),
-                        new Totals(row.getLong("files"), row.getLong("bytes"))),
-                arguments.toArray());
+        arguments.add(connectionId == null);
+        arguments.add(connectionId == null ? ProjectScope.id() : connectionId);
+        return jdbc.query(GROUPS, (row, index) -> new Group(row.getObject("connection_id", UUID.class), row.getString("extension"),
+                row.getInt("age"), SizeBand.valueOf(row.getString("size_band")), StorageState.valueOf(row.getString("storage_state")),
+                new Totals(row.getLong("files"), row.getLong("bytes"))), arguments.toArray());
     }
 }

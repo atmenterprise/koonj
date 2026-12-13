@@ -743,6 +743,24 @@ class PhysicalCatalogIntegrationTest {
         request(get("/api/v1/insights/files"), outsider, other).andExpect(jsonPath("$.totalElements").value(0));
         request(get("/api/v1/insights/summary").param("staleDays", "0"), operator, project).andExpect(status().isBadRequest());
 
+        // The heatmap and the file list agree on every size band, at both of its limits.
+        for (var band : SizeBand.values()) {
+            for (long size : new long[]{band.minBytes, band.maxBytes - 1}) {
+                jdbc.update("update file_metadata set size_bytes=? where source_connection_id=? and relative_path='README'", size, source.getId());
+                var heatmap = json.readTree(request(get("/api/v1/insights/heatmap").param("rows", "SIZE"), operator, project)
+                        .andReturn().getResponse().getContentAsString());
+                long cataloged = 0;
+                for (var row : heatmap.get("rows")) {
+                    if (!row.get("key").asText().equals(band.name())) continue;
+                    for (var cell : row.get("cells")) cataloged += cell.get("fileCount").asLong();
+                }
+                assertThat(cataloged).as(band + " at " + size).isPositive();
+                request(get("/api/v1/insights/files").param("sizeBand", band.name()), operator, project)
+                        .andExpect(jsonPath("$.totalElements").value(cataloged));
+            }
+        }
+        jdbc.update("update file_metadata set size_bytes=10 where source_connection_id=? and relative_path='README'", source.getId());
+
         // Entries cataloged before extensions were recorded count as other files until the next scan.
         jdbc.update("update file_metadata set extension=null where source_connection_id=? and relative_path=?", source.getId(), "photo.raw");
         request(get("/api/v1/insights/summary"), operator, project).andExpect(jsonPath("$.unclassifiedFiles").value(1))
