@@ -1,10 +1,11 @@
-import { fileCategories, sizeBands, type AgeBucketDTO, type FileCategory, type InsightFilesParams, type InsightsRows,
+import { fileCategories, sizeBands, type AccessTimesDTO, type AgeBucketDTO, type FileActivity, type FileCategory, type InsightFilesParams, type InsightsRows,
   type InsightTotals, type SizeBand } from '../../api/types'
 import type { IconName } from '../../shared/ui/primitives'
 
 export const defaultStaleDays = 180
 export const staleChoices = { 90: '90 days', 180: '180 days', 365: '1 year' } as const
 export const rowChoices: Record<InsightsRows, string> = { TYPE: 'Type', SIZE: 'Size', LOCATION: 'Location' }
+export const basisChoices: Record<FileActivity, string> = { ACTIVITY: 'Age by last activity', MODIFIED: 'Age by last modified' }
 export type Measure = 'bytes' | 'files'
 
 export const categories: Record<FileCategory, { label: string; icon: IconName }> = {
@@ -25,6 +26,7 @@ export const sizeLabels: Record<SizeBand, string> = {
 export interface InsightsView {
   source?: string
   staleDays: number
+  basis: FileActivity
   rows: InsightsRows
   measure: Measure
   /** The quick win or heatmap cell whose files are listed. Without one, every stale file is. */
@@ -43,6 +45,7 @@ export function readView(query: string): InsightsView {
   return {
     source: params.get('source') || undefined,
     staleDays: days(params.get('stale'), 1) ?? defaultStaleDays,
+    basis: oneOf(params.get('basis'), ['ACTIVITY', 'MODIFIED'] as const) ?? 'ACTIVITY',
     rows: oneOf(params.get('rows'), ['TYPE', 'SIZE', 'LOCATION'] as const) ?? 'TYPE',
     measure: oneOf(params.get('measure'), ['bytes', 'files'] as const) ?? 'bytes',
     selection: minAgeDays === undefined ? undefined : {
@@ -52,10 +55,11 @@ export function readView(query: string): InsightsView {
   }
 }
 
-export function viewHref({ source, staleDays, rows, measure, selection }: InsightsView) {
+export function viewHref({ source, staleDays, basis, rows, measure, selection }: InsightsView) {
   const params = new URLSearchParams()
   if (source) params.set('source', source)
   if (staleDays !== defaultStaleDays) params.set('stale', String(staleDays))
+  if (basis !== 'ACTIVITY') params.set('basis', basis)
   if (rows !== 'TYPE') params.set('rows', rows)
   if (measure !== 'bytes') params.set('measure', measure)
   if (selection) {
@@ -69,10 +73,10 @@ export function viewHref({ source, staleDays, rows, measure, selection }: Insigh
   return '/insights' + (query && '?' + query)
 }
 
-export function fileParams({ source, staleDays, selection }: InsightsView): InsightFilesParams {
-  if (!selection) return { connectionId: source, minAgeDays: staleDays }
+export function fileParams({ source, staleDays, basis, selection }: InsightsView): InsightFilesParams {
+  if (!selection) return { connectionId: source, minAgeDays: staleDays, basis }
   return { connectionId: selection.location ?? source, category: selection.category, sizeBand: selection.size,
-    minAgeDays: selection.minAgeDays, maxAgeDays: selection.maxAgeDays }
+    minAgeDays: selection.minAgeDays, maxAgeDays: selection.maxAgeDays, basis }
 }
 
 export function cellSelection(rows: InsightsRows, key: string, bucket: AgeBucketDTO): InsightsView['selection'] {
@@ -85,6 +89,20 @@ export function cellSelection(rows: InsightsRows, key: string, bucket: AgeBucket
 export function isSelected(selection: InsightsView['selection'], cell: InsightsView['selection']) {
   return !!selection && !!cell && selection.category === cell.category && selection.size === cell.size
     && selection.location === cell.location && selection.minAgeDays === cell.minAgeDays && selection.maxAgeDays === cell.maxAgeDays
+}
+
+/** "Untouched" claims that nobody read the files either, so it needs access times. */
+export const staleWord = (accessTimedFiles = 0) => accessTimedFiles ? 'untouched' : 'not modified'
+
+/** Why a source's access times may hide stale files or report ones in use, or undefined when they look usable. */
+export function accessWarning({ name, status, bulkReadOn }: AccessTimesDTO) {
+  const day = bulkReadOn && new Date(bulkReadOn).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
+  switch (status) {
+    case 'BULK_READ': return `Nearly every file on ${name} was read around ${day}, probably by a backup or virus scan. Stale files there may look active.`
+    case 'NOT_UPDATED': return `No file on ${name} was read in the last 30 days. Its mount may not record reads (noatime), so files in use may look stale.`
+    case 'NOT_REPORTED': return `${name} has no access times, so its files are aged by modified date. Scan it again if it was last scanned before Koonj recorded them.`
+    default: return undefined
+  }
 }
 
 const age = (value: number) => value % 365 === 0 ? `${value / 365}y` : `${value}d`

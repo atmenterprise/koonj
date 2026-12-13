@@ -22,7 +22,7 @@ import { catalogColumns, compareCatalogValues, type CatalogColumn, type CatalogS
 import { fileIcon, filterEntries, stateFilters, type StateFilter } from './catalogView'
 import { BulkMetadataDialog } from './MetadataForm'
 import { folderTotals, indexFolderContents } from './folderContents'
-import { temperatureOf } from './fileDates'
+import { lastActivity, temperatureOf } from './fileDates'
 import { planTransfers, type TransferPlan } from './transferSelection'
 import { TransferDialog, type CatalogTransferAction } from './TransferDialog'
 
@@ -204,7 +204,7 @@ export default function StorageBrowserPage({ initialConnection, initialEntry, in
         case 'size': return entry.kind === 'folder' ? totalsByFolder.get(entry.node.prefix)?.sizeBytes : file && (file.entryType === 'SYMLINK' ? 0 : file.sizeBytes)
         case 'state': return file ? stateLabels[file.storageState] : undefined
         case 'temperature': {
-          const temperature = temperatureOf(file?.lastModifiedAt, temperaturePolicy)
+          const temperature = temperatureOf(lastActivity(file), temperaturePolicy)
           return temperature ? { COLD: 0, WARM: 1, HOT: 2 }[temperature] : undefined
         }
         case 'modified': return file?.lastModifiedAt ? Date.parse(file.lastModifiedAt) : undefined
@@ -404,7 +404,7 @@ export default function StorageBrowserPage({ initialConnection, initialEntry, in
     } }),
     catalogColumn.display({ id: 'temperature', meta: { width: '84px', label: catalogColumns.temperature }, header: () => sortHeader('temperature'),
       cell: ({ row: { original: entry } }) => {
-        const temperature = entry.kind === 'file' ? temperatureOf(entry.file.lastModifiedAt, temperaturePolicy) : undefined
+        const temperature = entry.kind === 'file' ? temperatureOf(lastActivity(entry.file), temperaturePolicy) : undefined
         return <span role="cell" className="text-muted-foreground">{temperature ? <Badge tone={temperatureTone[temperature]}>{temperature}</Badge> : '—'}</span>
       } }),
     catalogColumn.display({ id: 'modified', meta: { width: '104px', label: catalogColumns.modified }, header: () => sortHeader('modified'),

@@ -139,6 +139,7 @@ public class CatalogScanService {
                     file.setStorageState(StorageState.ARCHIVED_COPY);
                 }
                 updatePhysical(file, found);
+                recordAccess(file, found);
                 files.save(file);
             }
             jobs.checkpoint(job);
@@ -192,6 +193,20 @@ public class CatalogScanService {
         file.setExtension(found.entryType() == EntryType.FILE ? FileCategory.extensionOf(file.getFileName()) : null);
     }
 
+    /** Records when the file was last read, unless the time only shows that Koonj read it. */
+    static void recordAccess(FileMetadata file, ScannedFileInfo found) {
+        Instant accessed = found.entryType() == EntryType.FILE ? found.lastAccessedAt() : null;
+        if (accessed != null && accessed.equals(file.getKoonjAccessedAt())) return;
+        file.setLastAccessedAt(accessed);
+        file.setKoonjAccessedAt(null);
+    }
+
+    /** Remembers the access time left by a read of Koonj's own, such as an archive. {@code after} is the file once read. */
+    static void recordOwnRead(FileMetadata file, ScannedFileInfo after) {
+        if (after.entryType() != EntryType.FILE || Objects.equals(after.lastAccessedAt(), file.getLastAccessedAt())) return;
+        file.setKoonjAccessedAt(after.lastAccessedAt());
+    }
+
     public FileResponse get(UUID id) {
         return files.findByIdAndConnectionProjectId(id, ProjectScope.id()).map(FileResponse::from).orElseThrow(() ->
                 new ResponseStatusException(HttpStatus.NOT_FOUND,
@@ -215,7 +230,7 @@ public class CatalogScanService {
     }
 
     public PageResponse<FileResponse> list(UUID connectionId, StorageState state, String prefix,
-                                           Instant modifiedAfter, Instant modifiedThrough, Pageable pageable) {
+                                           Instant activeAfter, Instant activeThrough, Pageable pageable) {
         UUID projectId = ProjectScope.id();
         Specification<FileMetadata> filter = (root, query, cb) ->
                 cb.and(cb.equal(root.get("connection").get("projectId"), projectId),
@@ -230,12 +245,8 @@ public class CatalogScanService {
             String value = normalized.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
             filter = filter.and((root, query, cb) -> cb.like(root.get("relativePath"), value, '!'));
         }
-        if (modifiedAfter != null) {
-            filter = filter.and((root, query, cb) -> cb.greaterThan(root.get("lastModifiedAt"), modifiedAfter));
-        }
-        if (modifiedThrough != null) {
-            filter = filter.and((root, query, cb) -> cb.lessThanOrEqualTo(root.get("lastModifiedAt"), modifiedThrough));
-        }
+        if (activeAfter != null) filter = filter.and(FileActivity.ACTIVITY.after(activeAfter));
+        if (activeThrough != null) filter = filter.and(FileActivity.ACTIVITY.through(activeThrough));
         return PageResponse.from(files.findAll(filter, pageable).map(FileResponse::from));
     }
 }

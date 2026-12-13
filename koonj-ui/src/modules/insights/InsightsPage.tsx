@@ -1,8 +1,8 @@
 import { useRef, useState } from 'react'
 import { createColumnHelper, tableFeatures, useTable } from '@tanstack/react-table'
-import { useCatalogLocations, useInsightFiles, useInsightsHeatmap, useInsightsSummary } from '../../api/hooks/queries'
+import { useAccessTimes, useCatalogLocations, useInsightFiles, useInsightsHeatmap, useInsightsSummary } from '../../api/hooks/queries'
 import { isObjectStorage } from '../../api/mappers'
-import type { CatalogLocationDTO, FileMetadataDTO, InsightsSummaryDTO } from '../../api/types'
+import type { CatalogLocationDTO, FileActivity, FileMetadataDTO, InsightsSummaryDTO } from '../../api/types'
 import { DataTable } from '../../components/ui/data-table'
 import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from '../../components/ui/select'
 import { cn } from '../../lib/utils'
@@ -13,7 +13,7 @@ import { Badge, Button, Icon, bytes, count, date, percent } from '../../shared/u
 import { fileIcon } from '../catalog/catalogView'
 import { currency, monthlySavings, savingsRate } from '../storage/storageUsage'
 import { HeatLegend, Heatmap } from './Heatmap'
-import { ageLabel, categories, fileParams, isSelected, readView, rowChoices, sizeLabels, staleChoices, viewHref, type InsightsView } from './insightsView'
+import { accessWarning, ageLabel, basisChoices, categories, fileParams, isSelected, readView, rowChoices, sizeLabels, staleChoices, staleWord, viewHref, type InsightsView } from './insightsView'
 
 const all = 'all'
 const pageSize = 25
@@ -35,7 +35,7 @@ function Choices<T extends string>({ label, options, value, onChange }: {
 function QuickWins({ summary, view, onSelect }: {
   summary: InsightsSummaryDTO; view: InsightsView; onSelect: (selection: InsightsView['selection']) => void
 }) {
-  return <Card title="Quick wins" flush description={`Files not modified for ${view.staleDays} days, grouped by type. Largest first.`}>
+  return <Card title="Quick wins" flush description={`Files ${staleWord(summary.accessTimedFiles)} for ${view.staleDays} days, grouped by type. Largest first.`}>
     {summary.quickWins.length ? <ul className="divide-y divide-divider">{summary.quickWins.map(win => {
       const { label, icon } = categories[win.category]
       const selection = { category: win.category, minAgeDays: view.staleDays }
@@ -57,12 +57,12 @@ function QuickWins({ summary, view, onSelect }: {
           onClick={() => onSelect(selected ? undefined : selection)}>{selected ? 'Clear' : 'Review'}</Button>
       </li>
     })}</ul> : <EmptyState icon="done" title="Nothing stale here">
-      No files have gone {view.staleDays} days without a change. Try a shorter period.</EmptyState>}
+      No files have been {staleWord(summary.accessTimedFiles)} for {view.staleDays} days. Try a shorter period.</EmptyState>}
   </Card>
 }
 
-function FileList({ view, locations, navigate, onClear }: {
-  view: InsightsView; locations: CatalogLocationDTO[]; navigate: Navigate; onClear: () => void
+function FileList({ view, accessTimed, locations, navigate, onClear }: {
+  view: InsightsView; accessTimed: boolean; locations: CatalogLocationDTO[]; navigate: Navigate; onClear: () => void
 }) {
   const [page, setPage] = useState(0)
   const files = useInsightFiles({ ...fileParams(view), page, size: pageSize })
@@ -80,6 +80,8 @@ function FileList({ view, locations, navigate, onClear }: {
     column.display({ id: 'size', header: 'Size', meta: { className: 'whitespace-nowrap tabular-nums' }, cell: ({ row }) => bytes(row.original.sizeBytes) }),
     column.display({ id: 'modified', header: 'Last modified', meta: { className: 'whitespace-nowrap' },
       cell: ({ row }) => row.original.lastModifiedAt ? date(row.original.lastModifiedAt) : '—' }),
+    ...(accessTimed ? [column.display({ id: 'accessed', header: 'Last accessed', meta: { className: 'whitespace-nowrap' },
+      cell: ({ row }) => row.original.lastAccessedAt ? date(row.original.lastAccessedAt) : '—' })] : []),
     column.display({ id: 'location', header: 'Location', cell: ({ row }) => <span className="block truncate">{nameOf(row.original.connectionId)}</span> }),
   ])
   const table = useTable({ features, columns, data: files.data?.content ?? noFiles, getRowId: file => file.id })
@@ -94,8 +96,8 @@ function FileList({ view, locations, navigate, onClear }: {
       : !files.data ? <LoadingRows label="Loading files" />
       : !files.data.totalElements ? <EmptyState icon="search" title="No files match" />
       : <div aria-busy={files.isPlaceholderData} className={cn(files.isPlaceholderData && 'opacity-60')}>
-        <div className="overflow-x-auto"><DataTable table={table} className="min-w-[680px] table-fixed" aria-label="Files"
-          colgroup={<colgroup><col /><col className="w-[110px]" /><col className="w-[130px]" /><col className="w-[180px]" /></colgroup>} /></div>
+        <div className="overflow-x-auto"><DataTable table={table} className={cn('table-fixed', accessTimed ? 'min-w-[810px]' : 'min-w-[680px]')} aria-label="Files"
+          colgroup={<colgroup><col /><col className="w-[110px]" /><col className="w-[130px]" />{accessTimed && <col className="w-[130px]" />}<col className="w-[180px]" /></colgroup>} /></div>
         <div className="catalog-pagination">
           <span aria-live="polite">{filesLabel(files.data.totalElements)} · Page {page + 1} of {count(files.data.totalPages)}</span>
           {files.data.totalPages > 1 && <div className="catalog-page-actions">
@@ -111,9 +113,10 @@ export default function InsightsPage({ query, navigate }: { query: string; navig
   const view = readView(query)
   const fileList = useRef<HTMLDivElement>(null)
   const locations = useCatalogLocations()
-  const params = { connectionId: view.source, staleDays: view.staleDays }
+  const params = { connectionId: view.source, staleDays: view.staleDays, basis: view.basis }
   const summary = useInsightsSummary(params)
   const heatmap = useInsightsHeatmap({ ...params, rows: view.rows })
+  const accessTimes = useAccessTimes(view.staleDays, view.basis === 'ACTIVITY')
   const sources = (locations.data ?? []).filter(location => location.active && location.role !== 'TARGET' && !isObjectStorage(location))
   const update = (changes: Partial<InsightsView>) => navigate(viewHref({ ...view, ...changes }), { keepScroll: true })
   function select(selection: InsightsView['selection']) {
@@ -125,21 +128,30 @@ export default function InsightsPage({ query, navigate }: { query: string; navig
   const queries = [locations, summary, heatmap]
   const failure = queries.find(item => item.isError)?.error
   const data = summary.data
+  const warnings = view.basis === 'ACTIVITY' ? (accessTimes.data ?? []).filter(item => !view.source || item.connectionId === view.source)
+    .flatMap(item => accessWarning(item) ?? []) : []
+  const accessTimed = !!data?.accessTimedFiles
+  const stale = staleWord(data?.accessTimedFiles)
   const refreshing = summary.isPlaceholderData || heatmap.isPlaceholderData
 
   return <>
-    <PageHeader title="Insights" description="Find files that haven’t changed in a long time and see how much space they hold. Age is based on when a file was last modified."
+    <PageHeader title="Insights" description="Find files nobody has used in a long time and see how much space they hold."
       actions={<>
         <Select value={view.source ?? all} onValueChange={source => update({ source: source === all ? undefined : source, selection: undefined })}>
           <SelectTrigger aria-label="Source" className="w-[200px]"><SelectValue placeholder="Unknown source" /></SelectTrigger>
           <SelectContent align="end"><SelectItem value={all}>All sources</SelectItem>{sources.length > 0 && <SelectSeparator />}
             {sources.map(source => <SelectItem key={source.id} value={source.id}>{source.name}</SelectItem>)}</SelectContent>
         </Select>
+        <Select value={view.basis} onValueChange={basis => update({ basis: basis as FileActivity, selection: undefined })}>
+          <SelectTrigger aria-label="Age based on" className="w-[190px]"><SelectValue /></SelectTrigger>
+          <SelectContent align="end">{Object.entries(basisChoices).map(([basis, label]) =>
+            <SelectItem key={basis} value={basis}>{label}</SelectItem>)}</SelectContent>
+        </Select>
         <Select value={String(view.staleDays)} onValueChange={days => update({ staleDays: Number(days), selection: undefined })}>
-          <SelectTrigger aria-label="Not modified for" className="w-[220px]"><SelectValue /></SelectTrigger>
+          <SelectTrigger aria-label="Stale after" className="w-[220px]"><SelectValue /></SelectTrigger>
           <SelectContent align="end">{Object.entries(view.staleDays in staleChoices ? staleChoices
             : { ...staleChoices, [view.staleDays]: `${view.staleDays} days` }).map(([days, label]) =>
-            <SelectItem key={days} value={days}>Not modified for {label}</SelectItem>)}</SelectContent>
+            <SelectItem key={days} value={days}>{stale[0].toUpperCase() + stale.slice(1)} for {label}</SelectItem>)}</SelectContent>
         </Select>
       </>} />
     {failure ? <ApiPageState loadingLabel="Loading insights" error={failure} retrying={queries.some(item => item.isError && item.isFetching)}
@@ -162,8 +174,12 @@ export default function InsightsPage({ query, navigate }: { query: string; navig
           <Icon name="info" size={15} className="text-muted-foreground" />
           <span className="flex-1">{filesLabel(data.unclassifiedFiles)} {data.unclassifiedFiles === 1 ? 'is' : 'are'} shown as Other until the source is scanned again.</span>
           <Button size="sm" onClick={() => navigate('/explorer')}>Open catalog</Button></div>}
+        {warnings.length > 0 && <div role="status" className="panel flex flex-wrap items-center gap-3 px-5 py-3 text-[13px]">
+          <Icon name="info" size={15} className="text-muted-foreground" />
+          <ul className="grid min-w-[240px] flex-1 gap-1">{warnings.map(warning => <li key={warning}>{warning}</li>)}</ul>
+          <Button size="sm" onClick={() => update({ basis: 'MODIFIED', selection: undefined })}>Use last modified</Button></div>}
         <QuickWins summary={data} view={view} onSelect={select} />
-        <Card title="Data age" description="Files with no archive copy, by time since last modified. Select a cell to list its files."
+        <Card title="Data age" description={`Files with no archive copy, by time since last ${accessTimed ? 'read or modified' : 'modified'}. Select a cell to list its files.`}
           actions={<>
             <Choices label="Heatmap rows" options={rowChoices} value={view.rows} onChange={rows => update({ rows, selection: undefined })} />
             <Choices label="Heatmap values" options={{ bytes: 'Total size', files: 'File count' }} value={view.measure} onChange={measure => update({ measure })} />
@@ -174,7 +190,7 @@ export default function InsightsPage({ query, navigate }: { query: string; navig
             : <EmptyState icon="thermometer" title="No files to show">Every cataloged file already has an archive copy.</EmptyState>}
         </Card>
         <div ref={fileList} className="scroll-mt-20">
-          <FileList key={JSON.stringify(fileParams(view))} view={view} locations={locations.data} navigate={navigate}
+          <FileList key={JSON.stringify(fileParams(view))} view={view} accessTimed={accessTimed} locations={locations.data} navigate={navigate}
             onClear={() => select(undefined)} />
         </div>
       </div>}

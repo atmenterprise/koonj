@@ -13,11 +13,13 @@ import uk.appsthatmatter.koonj.server.dto.InsightsResponse;
 import uk.appsthatmatter.koonj.server.dto.PageResponse;
 import uk.appsthatmatter.koonj.server.entity.FileCategory;
 import uk.appsthatmatter.koonj.server.security.PermissionRules;
+import uk.appsthatmatter.koonj.server.service.FileActivity;
 import uk.appsthatmatter.koonj.server.service.SizeBand;
 import uk.appsthatmatter.koonj.server.service.StorageInsightsService;
 import uk.appsthatmatter.koonj.server.service.StorageInsightsService.Dimension;
 import uk.appsthatmatter.koonj.server.service.StorageInsightsService.FileFilter;
 
+import java.util.List;
 import java.util.UUID;
 
 @RestController
@@ -30,11 +32,12 @@ public class InsightsController {
     public InsightsController(StorageInsightsService insights) { this.insights = insights; }
 
     @GetMapping("/summary")
-    @Operation(summary = "Summarize stale data", description = "Total the files on active sources that were last modified at least "
+    @Operation(summary = "Summarize stale data", description = "Total the files on active sources that were last active at least "
             + "staleDays ago and have no archive copy, grouped by file type.")
     public InsightsResponse.Summary summary(@RequestParam(required = false) UUID connectionId,
-            @RequestParam(defaultValue = STALE_DAYS) @Min(1) @Max(36500) int staleDays) {
-        return insights.summary(connectionId, staleDays);
+            @RequestParam(defaultValue = STALE_DAYS) @Min(1) @Max(36500) int staleDays,
+            @RequestParam(defaultValue = "ACTIVITY") FileActivity basis) {
+        return insights.summary(connectionId, staleDays, basis);
     }
 
     @GetMapping("/heatmap")
@@ -42,8 +45,16 @@ public class InsightsController {
             + "Age buckets include the project's temperature thresholds.")
     public InsightsResponse.Heatmap heatmap(@RequestParam(required = false) UUID connectionId,
             @RequestParam(defaultValue = STALE_DAYS) @Min(1) @Max(36500) int staleDays,
+            @RequestParam(defaultValue = "ACTIVITY") FileActivity basis,
             @RequestParam(defaultValue = "TYPE") Dimension rows) {
-        return insights.heatmap(connectionId, staleDays, rows);
+        return insights.heatmap(connectionId, staleDays, basis, rows);
+    }
+
+    @GetMapping("/access-times")
+    @Operation(summary = "Check source access times", description = "Report sources whose access times are missing, look frozen, "
+            + "or were updated in bulk within staleDays by a tool such as a backup.")
+    public List<InsightsResponse.AccessTimes> accessTimes(@RequestParam(defaultValue = STALE_DAYS) @Min(1) @Max(36500) int staleDays) {
+        return insights.accessTimes(staleDays);
     }
 
     @GetMapping("/files")
@@ -52,8 +63,9 @@ public class InsightsController {
             @RequestParam(required = false) FileCategory category, @RequestParam(required = false) SizeBand sizeBand,
             @RequestParam(required = false) @Min(0) @Max(36500) Integer minAgeDays,
             @RequestParam(required = false) @Min(1) @Max(36500) Integer maxAgeDays,
+            @RequestParam(defaultValue = "ACTIVITY") FileActivity basis,
             @RequestParam(defaultValue = "0") @Min(0) int page,
             @RequestParam(defaultValue = "25") @Min(1) @Max(200) int size) {
-        return insights.files(new FileFilter(connectionId, category, sizeBand, minAgeDays, maxAgeDays), page, size);
+        return insights.files(new FileFilter(connectionId, category, sizeBand, minAgeDays, maxAgeDays, basis), page, size);
     }
 }

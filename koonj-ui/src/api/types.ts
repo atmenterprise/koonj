@@ -213,6 +213,8 @@ export interface FileMetadataDTO {
   s3Key: string | null
   s3StorageClass: string | null
   lastModifiedAt: string | null
+  /** Null when the storage does not report it. Excludes reads by Koonj. */
+  lastAccessedAt: string | null
   archivedAt: string | null
   errorMessage: string | null
 }
@@ -265,13 +267,16 @@ export type FileCategory = typeof fileCategories[number]
 export const sizeBands = ['UNDER_1_MB', 'UNDER_100_MB', 'UNDER_1_GB', 'UNDER_10_GB', 'OVER_10_GB'] as const
 export type SizeBand = typeof sizeBands[number]
 export type InsightsRows = 'TYPE' | 'SIZE' | 'LOCATION'
-export interface InsightsParams { connectionId?: string; staleDays: number }
+/** What a file's age is measured from: its last read or change, or only its last change. */
+export type FileActivity = 'ACTIVITY' | 'MODIFIED'
+export interface InsightsParams { connectionId?: string; staleDays: number; basis: FileActivity }
 export interface InsightFilesParams extends PageParams {
   connectionId?: string
   category?: FileCategory
   sizeBand?: SizeBand
   minAgeDays?: number
   maxAgeDays?: number
+  basis: FileActivity
 }
 export interface InsightTotals { fileCount: number; sizeBytes: number }
 export interface InsightsSummaryDTO {
@@ -280,8 +285,17 @@ export interface InsightsSummaryDTO {
   stale: InsightTotals
   archivedCopies: InsightTotals
   undated: InsightTotals
+  /** Files aged by their last access as well. Zero when no source reports access times. */
+  accessTimedFiles: number
   unclassifiedFiles: number
   quickWins: { category: FileCategory; extensions: string[]; extensionCount: number; totals: InsightTotals }[]
+}
+export interface AccessTimesDTO {
+  connectionId: string
+  name: string
+  status: 'RECORDED' | 'NOT_REPORTED' | 'NOT_UPDATED' | 'BULK_READ'
+  /** A UTC date, for BULK_READ. */
+  bulkReadOn: string | null
 }
 export interface AgeBucketDTO { minDays: number; maxDays: number | null; temperature: 'HOT' | 'WARM' | 'COLD' }
 export interface InsightsHeatmapDTO {

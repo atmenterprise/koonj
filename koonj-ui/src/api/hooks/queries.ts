@@ -74,6 +74,12 @@ export function useInsightsHeatmap(params: InsightsParams & { rows: InsightsRows
     queryFn: ({ signal }) => insightsService.getHeatmap(params, signal) })
 }
 
+export function useAccessTimes(staleDays: number, enabled = true) {
+  return useQuery({ queryKey: [...queryKeys.files, 'insights', 'access-times', staleDays], enabled, staleTime: 30_000,
+    meta: { errorTitle: 'Could not check access times' },
+    queryFn: ({ signal }) => insightsService.getAccessTimes(staleDays, signal) })
+}
+
 export function useInsightFiles(params: InsightFilesParams) {
   return useQuery({ queryKey: [...queryKeys.files, 'insights', 'files', params], staleTime: 30_000,
     placeholderData: keepPreviousData, meta: { errorTitle: 'Could not load stale files' },

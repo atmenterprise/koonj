@@ -6,7 +6,7 @@ import { folderTotals, indexFolderContents } from './folderContents'
 import { folderTree } from '../../api/mappers'
 import { compareCatalogValues } from './catalogSort'
 import { catalogSearchResults } from './catalogSearchResults'
-import { fileAge, temperatureOf } from './fileDates'
+import { fileAge, lastActivity, temperatureOf } from './fileDates'
 import { favoriteHref, favoriteKey } from './catalogFavorites'
 
 const local: CatalogLocationDTO = { id: 'local', name: 'Local', connectorId: 'local', preset: 'local', presetName: 'Local folder',
@@ -22,6 +22,14 @@ it('applies the configured temperature thresholds at both boundaries', () => {
   expect(temperatureOf('2026-11-18T00:00:00Z', policy, now)).toBe('WARM')
   expect(temperatureOf('2026-11-13T00:00:00Z', policy, now)).toBe('COLD')
   expect(temperatureOf(null, policy, now)).toBeUndefined()
+})
+
+it('measures activity from the later of the last change and the last read', () => {
+  const lastModifiedAt = '2026-01-01T00:00:00Z'
+  expect(lastActivity({ lastModifiedAt, lastAccessedAt: '2026-11-20T00:00:00.123456Z' })).toBe('2026-11-20T00:00:00.123456Z')
+  expect(lastActivity({ lastModifiedAt, lastAccessedAt: '2025-01-01T00:00:00Z' })).toBe(lastModifiedAt)
+  expect(lastActivity({ lastModifiedAt, lastAccessedAt: null })).toBe(lastModifiedAt)
+  expect(lastActivity({ lastModifiedAt: null, lastAccessedAt: lastModifiedAt })).toBeNull()
 })
 
 it('links favorite folders and files to their exact catalog paths', () => {
@@ -45,7 +53,7 @@ function file(id: string, relativePath: string, archived = false): FileMetadataD
     symlinkTarget: archived ? 's3://archive/' + relativePath : null,
     targetConnectionId: archived ? bucket.id : null, s3Key: archived ? relativePath : null,
     sizeBytes: 1, checksumSha256: null, storageState: archived ? 'ARCHIVED_SYMLINK' : 'LOCAL_ONLY',
-    s3StorageClass: null, lastModifiedAt: null, archivedAt: null, errorMessage: null }
+    s3StorageClass: null, lastModifiedAt: null, lastAccessedAt: null, archivedAt: null, errorMessage: null }
 }
 
 it('finds files and folders by inherited tags and custom properties on either endpoint', () => {

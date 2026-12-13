@@ -50,6 +50,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributeView;
 import java.nio.file.attribute.FileTime;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -681,8 +682,8 @@ class PhysicalCatalogIntegrationTest {
         agedFile("new.mov", 700, 1);
         // Either side of the 180 day boundary. A minute of slack keeps the test independent of its own duration.
         Instant boundary = Instant.now().minus(180, ChronoUnit.DAYS);
-        Files.setLastModifiedTime(agedFile("edge-old.zip", 40, 0), FileTime.from(boundary.minusSeconds(60)));
-        Files.setLastModifiedTime(agedFile("edge-new.zip", 30, 0), FileTime.from(boundary.plusSeconds(600)));
+        agedFile("edge-old.zip", 40, boundary.minusSeconds(60));
+        agedFile("edge-new.zip", 30, boundary.plusSeconds(600));
         agedFile("copied.zip", 900, 300);
         Files.createSymbolicLink(root.resolve("old-link.mov"), Path.of("missing"));
         s3.put("bucket-only.mov", new byte[]{1, 2, 3});
@@ -769,11 +770,137 @@ class PhysicalCatalogIntegrationTest {
         request(get("/api/v1/insights/summary"), operator, project).andExpect(jsonPath("$.unclassifiedFiles").value(0));
     }
 
+    private static void accessed(Path file, Instant time) throws IOException {
+        Files.getFileAttributeView(file, BasicFileAttributeView.class).setTimes(null, FileTime.from(time), null);
+    }
+
+    @Test
+    void insightsAgeFilesByTheirLastActivityUnlessAskedForModification() throws Exception {
+        String operator = token("activity-operator", "KOONJ_OPERATOR");
+        String project = firstProject(operator);
+        source.setProjectId(UUID.fromString(project));
+        connections.saveAndFlush(source);
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        agedFile("untouched.mov", 1_000, 400);
+        accessed(agedFile("watched.mov", 2_000, 400), now.minus(2, ChronoUnit.DAYS));
+        accessed(agedFile("opened.mov", 4_000, 400), now.minus(200, ChronoUnit.DAYS));
+        // An access older than the last write, as after a copy that preserves times, does not age a file.
+        accessed(agedFile("edited.mov", 8_000, 1), now.minus(300, ChronoUnit.DAYS));
+        ProjectScope.run(UUID.fromString(project), () -> completed(catalog.submit(source.getId())));
+
+        request(get("/api/v1/insights/summary"), operator, project)
+                .andExpect(jsonPath("$.stale.sizeBytes").value(5_000)).andExpect(jsonPath("$.accessTimedFiles").value(4));
+        request(get("/api/v1/insights/summary").param("basis", "MODIFIED"), operator, project)
+                .andExpect(jsonPath("$.stale.sizeBytes").value(7_000)).andExpect(jsonPath("$.accessTimedFiles").value(0));
+        request(get("/api/v1/insights/heatmap"), operator, project)
+                .andExpect(jsonPath("$.rows[0].cells[*].sizeBytes").value(org.hamcrest.Matchers.contains(10_000, 0, 0, 0, 4_000, 1_000)));
+        for (var expected : Map.of("0,15", List.of("edited.mov", "watched.mov"), "180,365", List.of("opened.mov"),
+                "365,36500", List.of("untouched.mov")).entrySet()) {
+            var days = expected.getKey().split(",");
+            request(get("/api/v1/insights/files").param("minAgeDays", days[0]).param("maxAgeDays", days[1]), operator, project)
+                    .andExpect(jsonPath("$.content[*].relativePath").value(org.hamcrest.Matchers.contains(expected.getValue().toArray())));
+        }
+        request(get("/api/v1/insights/files").param("minAgeDays", "365").param("basis", "MODIFIED"), operator, project)
+                .andExpect(jsonPath("$.totalElements").value(3));
+        ProjectScope.run(UUID.fromString(project), () -> {
+            var page = PageRequest.of(0, 10, org.springframework.data.domain.Sort.by("relativePath"));
+            assertThat(catalog.list(null, null, null, now.minus(30, ChronoUnit.DAYS), null, page).content())
+                    .extracting(FileResponse::relativePath).containsExactly("edited.mov", "watched.mov");
+            assertThat(catalog.list(null, null, null, null, now.minus(30, ChronoUnit.DAYS), page).content())
+                    .extracting(FileResponse::relativePath).containsExactly("opened.mov", "untouched.mov");
+        });
+
+        // Files whose storage reports no access time are aged by modification.
+        jdbc.update("update file_metadata set last_accessed_at=null where source_connection_id=?", source.getId());
+        request(get("/api/v1/insights/summary"), operator, project)
+                .andExpect(jsonPath("$.stale.sizeBytes").value(7_000)).andExpect(jsonPath("$.accessTimedFiles").value(0));
+        request(get("/api/v1/insights/files").param("minAgeDays", "180"), operator, project).andExpect(jsonPath("$.totalElements").value(3));
+    }
+
+    @Test
+    void insightsWarnAboutMissingFrozenAndBulkUpdatedAccessTimes() throws Exception {
+        String operator = token("access-operator", "KOONJ_OPERATOR");
+        String outsider = token("access-outsider", "KOONJ_OPERATOR");
+        String project = firstProject(operator);
+        String other = firstProject(outsider);
+        source.setProjectId(UUID.fromString(project));
+        connections.saveAndFlush(source);
+        for (int i = 0; i < 100; i++) agedFile("f" + i + ".txt", 1, 400);
+        ProjectScope.run(UUID.fromString(project), () -> completed(catalog.submit(source.getId())));
+        var midnight = Instant.now().truncatedTo(ChronoUnit.DAYS).minus(20, ChronoUnit.DAYS);
+
+        accessTimes(operator, project).andExpect(jsonPath("$[0].status").value("NOT_UPDATED"))
+                .andExpect(jsonPath("$[0].name").value(source.getName()));
+        jdbc.update("update file_metadata set last_accessed_at=? where source_connection_id=? and relative_path='f1.txt'",
+                midnight.atOffset(java.time.ZoneOffset.UTC), source.getId());
+        accessTimes(operator, project).andExpect(jsonPath("$[0].status").value("RECORDED"));
+        // A backup that ran across midnight.
+        jdbc.update("update file_metadata set last_accessed_at=? where source_connection_id=? and relative_path like 'f_.txt'",
+                midnight.minus(6, ChronoUnit.HOURS).atOffset(java.time.ZoneOffset.UTC), source.getId());
+        jdbc.update("update file_metadata set last_accessed_at=? where source_connection_id=? and relative_path like 'f__.txt'",
+                midnight.plus(18, ChronoUnit.HOURS).atOffset(java.time.ZoneOffset.UTC), source.getId());
+        accessTimes(operator, project).andExpect(jsonPath("$[0].status").value("BULK_READ"))
+                .andExpect(jsonPath("$[0].bulkReadOn").isNotEmpty());
+        request(get("/api/v1/insights/access-times").param("staleDays", "5"), operator, project)
+                .andExpect(jsonPath("$[0].status").value("RECORDED"));
+        jdbc.update("update file_metadata set last_accessed_at=null where source_connection_id=?", source.getId());
+        accessTimes(operator, project).andExpect(jsonPath("$[0].status").value("NOT_REPORTED"));
+        accessTimes(outsider, other).andExpect(jsonPath("$").isEmpty());
+    }
+
+    private ResultActions accessTimes(String token, String project) throws Exception {
+        return request(get("/api/v1/insights/access-times"), token, project).andExpect(status().isOk());
+    }
+
+    @Test
+    void accessTimeChangesKeepArchiveStateAndKoonjsOwnReadsAreIgnored() throws Exception {
+        Path report = agedFile("report", 50, 400);
+        Instant opened = Instant.now().minus(300, ChronoUnit.DAYS).truncatedTo(ChronoUnit.MICROS);
+        Instant archiveRead = Instant.now().minusSeconds(60).truncatedTo(ChronoUnit.MICROS);
+        accessed(report, opened);
+
+        // A failed archive leaves the file as a candidate. The read gate stands in for the access time its read leaves behind.
+        s3.corruptReads = "report";
+        archiveReading(report, archiveRead, FAILED);
+        completed(catalog.submit(source.getId()));
+        assertThat(entry(source, "report").lastAccessedAt()).isEqualTo(opened);
+
+        s3.corruptReads = null;
+        archiveReading(report, archiveRead.plusSeconds(10), COMPLETED);
+        completed(catalog.submit(bucket.getId()));
+        completed(catalog.submit(source.getId()));
+        var copied = entry(source, "report");
+        assertThat(copied.lastAccessedAt()).isEqualTo(opened);
+        assertThat(copied.storageState()).isEqualTo(StorageState.ARCHIVED_COPY);
+
+        Instant reopened = Instant.now().minusSeconds(5).truncatedTo(ChronoUnit.MICROS);
+        accessed(report, reopened);
+        completed(catalog.submit(source.getId()));
+        assertThat(entry(source, "report").lastAccessedAt()).isEqualTo(reopened);
+        assertThat(entry(source, "report")).usingRecursiveComparison().ignoringFields("lastAccessedAt").isEqualTo(copied);
+    }
+
+    private void archiveReading(Path file, Instant accessTime, TransferJob.Status expected) throws IOException {
+        var gate = s3.blockRead(StoragePaths.ARCHIVE_STAGING_PREFIX);
+        var job = transfers.submit(ARCHIVE, request(source, bucket, ArchiveMode.COPY, false));
+        gate.awaitRead();
+        accessed(file, accessTime);
+        gate.release().countDown();
+        assertThat(finished(job).status()).isEqualTo(expected);
+    }
+
     private Path agedFile(String path, int size, int days) throws IOException {
+        return agedFile(path, size, Instant.now().minus(days, ChronoUnit.DAYS));
+    }
+
+    /** A file last modified and last read at the same time. */
+    private Path agedFile(String path, int size, Instant time) throws IOException {
         Path file = root.resolve(path);
         Files.createDirectories(file.getParent());
         Files.write(file, new byte[size]);
-        return Files.setLastModifiedTime(file, FileTime.from(Instant.now().minus(days, ChronoUnit.DAYS)));
+        var modified = FileTime.from(time);
+        Files.getFileAttributeView(file, BasicFileAttributeView.class).setTimes(modified, modified, null);
+        return file;
     }
 
     @Test

@@ -1306,6 +1306,24 @@ enabled. A bundle no newer than the built-in version is refused. Removing the ne
 the built-in version, so they can be removed while connections use them.
 Jobs holding the connector finish before its class loader is released.
 
+### File access times
+
+Insights and the `HOT`, `WARM` and `COLD` temperatures measure a file's age from its last read or change, whichever is
+later. Storage that does not report reads uses the modified date. Scans collect access times, so scan each source again
+after upgrading.
+
+| Source | Access times |
+| --- | --- |
+| Local folder | Reported by the built-in connector. |
+| SMB / NAS | Reported by connector bundles built for connector API 1.2 or later. Upgrade an installed older bundle. |
+| S3-compatible | Not reported. |
+
+- Mounts with `noatime` never update access times, so files in use can look stale. `relatime`, the Linux default, is
+  enough: it updates them about once a day.
+- Backup, antivirus and indexing tools can update the access time of every file they read. Insights warns when nearly
+  all files were read at once. Choose **Age by last modified** there to ignore access times.
+- Koonj's scans do not change access times, and it ignores the ones its own archive reads leave behind.
+
 ### Browse and download connectors
 
 The [storage connector catalog](https://storage-connectors.appsthatmatter.uk) lists every signed bundle and
@@ -1873,7 +1891,7 @@ mcp_post "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"
 | `trigger_catalog_scan` | `CATALOG_OPERATE` |
 | `get_system_health` | `OBSERVABILITY_VIEW` |
 
-Search uses the project’s last-modified thresholds for `HOT`, `WARM`, and `COLD`. The response includes `archiveState` separately. Pages start at zero and contain up to 50 entries. Pass the file ID to `get_file_details` for the full path and metadata. Monitor queued jobs using the returned `jobId`. Permission denials appear as MCP tool results with `isError: true` and leave the session open.
+Search uses the project’s thresholds for `HOT`, `WARM`, and `COLD`, measured from when a file was last read or modified. The response includes `archiveState` separately. Pages start at zero and contain up to 50 entries. Pass the file ID to `get_file_details` for the full path and metadata. Monitor queued jobs using the returned `jobId`. Permission denials appear as MCP tool results with `isError: true` and leave the session open.
 
 ---
 
