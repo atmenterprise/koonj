@@ -150,6 +150,7 @@ public class CatalogScanService {
                 file.setTargetConnection(null);
                 file.setS3Key(null);
                 file.setS3StorageClass(null);
+                clearCompression(file);
             }
         }
         return changed;
@@ -184,8 +185,15 @@ public class CatalogScanService {
             copy.setTargetConnection(null);
             copy.setS3Key(null);
             copy.setS3StorageClass(null);
+            clearCompression(copy);
             files.save(copy);
         }
+    }
+
+    static void clearCompression(FileMetadata file) {
+        file.setCompression(null);
+        file.setOriginalSizeBytes(null);
+        file.setEntryCount(null);
     }
 
     FileMetadata entry(StorageConnection connection, String path) {
@@ -193,7 +201,7 @@ public class CatalogScanService {
                 .orElseGet(() -> newEntry(connection, path));
     }
 
-    private static FileMetadata newEntry(StorageConnection connection, String path) {
+    static FileMetadata newEntry(StorageConnection connection, String path) {
         FileMetadata file = new FileMetadata();
         file.setConnection(connection);
         file.setRelativePath(path);

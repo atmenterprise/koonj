@@ -32,6 +32,21 @@ public interface FileMovementRepository extends JpaRepository<FileMovement, Long
             """)
     List<Long> handledTargetFolder(UUID connectionId, String pattern, Collection<UUID> jobIds, UUID currentJob, Pageable page);
 
+    /** The files packed into the current object at {@code key}, as its last archive job recorded them. */
+    @Query("""
+            select m from FileMovement m
+            where m.targetConnectionId = :connectionId and m.targetPath = :key and m.compression is not null
+              and m.outcome = uk.appsthatmatter.koonj.server.entity.FileMovement.Outcome.VERIFIED
+              and m.operation <> uk.appsthatmatter.koonj.server.entity.FileMovement.Operation.RECALL
+              and m.jobId = (select last.jobId from FileMovement last where last.id = (
+                select max(l.id) from FileMovement l
+                where l.targetConnectionId = :connectionId and l.targetPath = :key and l.compression is not null
+                  and l.outcome = uk.appsthatmatter.koonj.server.entity.FileMovement.Outcome.VERIFIED
+                  and l.operation <> uk.appsthatmatter.koonj.server.entity.FileMovement.Operation.RECALL))
+            order by m.sourcePath
+            """)
+    Page<FileMovement> bundleContents(UUID connectionId, String key, Pageable page);
+
     Page<FileMovement> findByJobIdOrderByIdAsc(UUID jobId, Pageable page);
     Page<FileMovement> findByJobIdAndOutcomeOrderByIdAsc(UUID jobId, FileMovement.Outcome outcome, Pageable page);
 

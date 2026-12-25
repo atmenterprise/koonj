@@ -1,14 +1,15 @@
 import { lazy, Suspense, useId, useState, type ReactNode } from 'react'
 import { useMutation } from '@tanstack/react-query'
-import { connectorLabel, isObjectStorage, stateLabels } from '../../api/mappers'
+import { compressionLabels, connectorLabel, fileStateLabel, isObjectStorage, isPacked } from '../../api/mappers'
 import { useCatalogFileAttributes } from '../../api/hooks/queries'
 import type { TemperaturePolicy } from '../../api/services/managementService'
 import type { FileMetadataDTO, CatalogLocationDTO, CatalogMetadataTarget } from '../../api/types'
 import { Dialog, LoadingRows } from '../../shared/ui/feedback'
 import { useActivityNotifications } from '../../shared/notifications/ActivityNotifications'
 import { errorDetail } from '../../shared/notifications/activity'
-import { Badge, Button, Icon, bytes, date, temperatureTone, time } from '../../shared/ui/primitives'
+import { Badge, Button, Icon, bytes, count, date, temperatureTone, time } from '../../shared/ui/primitives'
 
+import { ArchiveContents } from './ArchiveContents'
 import { SymlinkTarget } from './SymlinkTarget'
 import { ReadOnlyMetadata } from './MetadataForm'
 import MetadataEditor, { MetadataTags } from './MetadataEditor'
@@ -59,6 +60,10 @@ export function FileInspector({ variant = 'dialog', file, target, location, conn
     ['Storage location', source.name],
     ['Archive connection', archive?.name ?? file.targetConnectionId],
     ['Size', bytes(file.sizeBytes)],
+    ...(isPacked(file) ? [['Compression', compressionLabels[file.compression]],
+      ['Size before compression', file.originalSizeBytes == null ? null : bytes(file.originalSizeBytes)],
+      ['Files inside', file.entryCount == null ? null : count(file.entryCount)]] as const
+      : file.compression ? [['Archived inside', file.s3Key]] as const : []),
     ...(file.entryType === 'SYMLINK' ? [] : [['S3 URI', bucket?.bucket && file.s3Key ? `s3://${bucket.bucket}/${file.s3Key}` : null] as const]),
     ['Storage class', file.s3Key ? file.s3StorageClass : null],
     ['Created', dateTime(physical?.createdAt)],
@@ -102,7 +107,7 @@ export function FileInspector({ variant = 'dialog', file, target, location, conn
         {favoriteControl}
       </div>
       <div className="row-actions">
-        <Badge>{connectorLabel(source)}</Badge>{file?.entryType === 'SYMLINK' && <Badge tone="blue">SYMLINK</Badge>}{file && <Badge dot>{stateLabels[file.storageState]}</Badge>}
+        <Badge>{connectorLabel(source)}</Badge>{file?.entryType === 'SYMLINK' && <Badge tone="blue">SYMLINK</Badge>}{file && <Badge dot>{fileStateLabel(file)}</Badge>}
       </div>
       <div className="filters inspector-tabs" role="tablist" aria-label="Inspector views">
         {tabs.map(({ id, label }, index) => <button type="button" key={id} id={inspectorId + '-tab-' + id}
@@ -142,6 +147,7 @@ export function FileInspector({ variant = 'dialog', file, target, location, conn
           {file?.entryType === 'SYMLINK' && <div><dt>Symlink target</dt><dd><SymlinkTarget file={file} locations={connections} navigate={navigate} /></dd></div>}
           {fields.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value ?? '—'}</dd></div>)}
         </dl>
+        {file && isPacked(file) && <ArchiveContents key={file.id} file={file} />}
         {file && <section className="inspector-provenance" aria-label="Attribution">
           <h4>Attribution</h4>
           {attributes.isLoading && <p role="status">Loading attributes from storage…</p>}

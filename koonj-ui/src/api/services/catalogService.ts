@@ -1,5 +1,5 @@
 import { apiClient } from '../client'
-import type { ArchiveActivityDTO, CatalogFavorite, CatalogFavoriteTarget, CatalogLocationDTO, CatalogMetadataEntry, CatalogMetadataWriteRequest,
+import type { ArchiveActivityDTO, BundleEntryDTO, CatalogFavorite, CatalogFavoriteTarget, CatalogLocationDTO, CatalogMetadataEntry, CatalogMetadataWriteRequest,
   CatalogParams, FileAttributesDTO, FileMovementDTO, PageResponse, PaginatedFileResponse, TransferJobDTO } from '../types'
 
 export const catalogService = {
@@ -26,6 +26,9 @@ export const catalogService = {
   },
   async getFileAttributes(fileId: string, signal?: AbortSignal) {
     return (await apiClient.get<FileAttributesDTO>(`/catalog/files/${fileId}/attributes`, { signal })).data
+  },
+  async getFileContents(fileId: string, page: number, signal?: AbortSignal) {
+    return (await apiClient.get<PageResponse<BundleEntryDTO>>(`/catalog/files/${fileId}/contents`, { params: { page, size: 50 }, signal })).data
   },
   async getLineage(connectionId: string, path: string, page: number, signal?: AbortSignal) {
     return (await apiClient.get<PageResponse<FileMovementDTO>>(`/catalog/locations/${connectionId}/lineage`,

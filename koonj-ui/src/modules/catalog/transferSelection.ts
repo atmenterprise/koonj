@@ -1,4 +1,4 @@
-import { isObjectStorage, type FolderNode } from '../../api/mappers'
+import { isObjectStorage, isPacked, type FolderNode } from '../../api/mappers'
 import type { CatalogLocationDTO, FileMetadataDTO } from '../../api/types'
 
 export function isUuidArchiveLink(file: FileMetadataDTO) {
@@ -28,7 +28,13 @@ export interface TransferPlan {
   fileCount: number
   skippedCount: number
   scopeCounts: ReadonlyMap<string, number>
+  /** Files that Koonj compressed, which a recall can extract. */
+  packedCount: number
+  /** Most of the selected bytes are in formats that are already compressed. */
+  barelyCompressible: boolean
 }
+
+const compressedFormats = /\.(zip|gz|tgz|bz2|xz|7z|rar|zst|jpe?g|png|gif|webp|heic|mp4|m4v|mov|mkv|avi|webm|mp3|m4a|aac|ogg|flac|docx|xlsx|pptx|pdf|parquet)$/i
 
 function selectedFolderFor(path: string, folders: ReadonlySet<string>) {
   if (folders.has('')) return ''
@@ -62,9 +68,12 @@ export function planTransfers(location: CatalogLocationDTO | undefined, location
   const cloud = isObjectStorage(location)
   const counts = new Map<string, number>()
   const regularIds: string[] = []
-  const archivedBySource = new Map<string, { source: CatalogLocationDTO; ids: string[]; counts: Map<string, number>; total: number }>()
+  const archivedBySource = new Map<string, { source: CatalogLocationDTO; ids: string[]; counts: Map<string, number>; total: number; packed: number }>()
   let selectedCount = 0
   let regularCount = 0
+  let regularBytes = 0
+  let compressedBytes = 0
+  let packedCount = 0
 
   function addEligible(filePath: string, scope: string, eligible: Map<string, number>) {
     eligible.set(scope, (eligible.get(scope) ?? 0) + 1)
@@ -81,6 +90,9 @@ export function planTransfers(location: CatalogLocationDTO | undefined, location
     selectedCount++
     if (file.entryType === 'FILE') {
       regularCount++
+      regularBytes += file.sizeBytes
+      if (compressedFormats.test(file.fileName)) compressedBytes += file.sizeBytes
+      if (isPacked(file)) packedCount++
       addEligible(file.relativePath, scope, counts)
       if (explicit) regularIds.push(file.id)
     } else if (!cloud) {
@@ -88,10 +100,11 @@ export function planTransfers(location: CatalogLocationDTO | undefined, location
       if (!source) return
       let links = archivedBySource.get(source.id)
       if (!links) {
-        links = { source, ids: [], counts: new Map(), total: 0 }
+        links = { source, ids: [], counts: new Map(), total: 0, packed: 0 }
         archivedBySource.set(source.id, links)
       }
       links.total++
+      if (isPacked(file)) links.packed++
       addEligible(file.relativePath, scope, links.counts)
       if (explicit) links.ids.push(file.id)
     }
@@ -111,11 +124,12 @@ export function planTransfers(location: CatalogLocationDTO | undefined, location
   }
   const eligiblePaths = (eligible: ReadonlyMap<string, number>) => paths.filter(path => eligible.has(path)).map(path => path || '/')
   const regular = regularCount ? { source: location, paths: eligiblePaths(counts), fileIds: regularIds,
-    ...scopeSummary(counts, regularCount) } : undefined
+    packedCount, barelyCompressible: compressedBytes > regularBytes / 2, ...scopeSummary(counts, regularCount) } : undefined
   if (cloud) return { recall: regular ? [regular] : [] }
   const archive = location.role !== 'TARGET' ? regular : undefined
-  const recall = [...archivedBySource.values()].map(({ source, ids, counts, total }) => ({
-    source, paths: [], fileIds: ids, targetFolderPaths: eligiblePaths(counts), destinationId: location.id, ...scopeSummary(counts, total),
+  const recall = [...archivedBySource.values()].map(({ source, ids, counts, total, packed }) => ({
+    source, paths: [], fileIds: ids, targetFolderPaths: eligiblePaths(counts), destinationId: location.id,
+    packedCount: packed, barelyCompressible: false, ...scopeSummary(counts, total),
   }))
   return { archive, recall }
 }

@@ -1,10 +1,10 @@
 import { useState, type FormEvent } from 'react'
 import { useArchiveMutation, useRecallMutation } from '../../api/hooks/mutations'
-import type { ArchiveMode, CatalogLocationDTO, CatalogMetadataTarget } from '../../api/types'
+import type { ArchiveMode, Compression, CatalogLocationDTO, CatalogMetadataTarget } from '../../api/types'
 import { usePermissions } from '../../auth/WorkspacePermissions'
 import { Dialog } from '../../shared/ui/feedback'
 import { Button, Icon, count } from '../../shared/ui/primitives'
-import { ArchiveOptions } from './ArchiveOptions'
+import { ArchiveOptions, CompressionOptions } from './ArchiveOptions'
 import { transferTargets, type TransferPlan } from './transferSelection'
 
 export type CatalogTransferAction = 'archive' | 'recall'
@@ -60,6 +60,8 @@ export function TransferDialog({ action, plans, selectedItems, selectedLocation,
   const { can } = usePermissions()
   const canPurge = can('TRANSFER_PURGE')
   const [mode, setMode] = useState<ArchiveMode>('COPY')
+  const [compression, setCompression] = useState<Compression>()
+  const [extract, setExtract] = useState(false)
   const [sourceId, setSourceId] = useState(plans[0].source.id)
   const plan = plans.find(candidate => candidate.source.id === sourceId) ?? plans[0]
   const targets = transferTargets(action, plan.source, locations)
@@ -77,10 +79,10 @@ export function TransferDialog({ action, plans, selectedItems, selectedLocation,
     const endpoints = { sourceConnectionId: source.id, targetConnectionId: String(form.get('target')) }
     const selection = paths.length ? { paths, ...(fileIds.length ? { fileIds } : {}) } : { fileIds }
     if (isArchive) archive.mutate({ ...endpoints, ...selection, storageClass: String(form.get('storageClass')),
-      archiveMode: mode }, { onSuccess: onSubmitted })
+      archiveMode: mode, ...(compression ? { compression } : {}) }, { onSuccess: onSubmitted })
     else recall.mutate({ ...endpoints, ...(targetFolderPaths?.length
       ? { targetFolderPaths, ...(fileIds.length ? { fileIds } : {}) } : selection),
-      deleteFromTarget: form.has('deleteFromTarget') }, { onSuccess: onSubmitted })
+      deleteFromTarget: form.has('deleteFromTarget'), ...(extract && plan.packedCount ? { extract } : {}) }, { onSuccess: onSubmitted })
   }
 
   return <Dialog title={title} className="catalog-transfer-dialog centered-form-dialog" onClose={() => { if (!mutation.isPending) onClose() }}>
@@ -96,8 +98,14 @@ export function TransferDialog({ action, plans, selectedItems, selectedLocation,
         <label>Destination<select key={plan.source.id} name="target" required defaultValue={targets.length === 1 ? targets[0].id : ''}><option value="" disabled>Choose a destination</option>
           {targets.map(target => <option value={target.id} key={target.id}>{target.name}</option>)}</select></label>
         {!targets.length && <p>No active destination connections support this transfer.</p>}
-        {isArchive ? <ArchiveOptions mode={mode} canPurge={canPurge} onModeChange={setMode} /> : <label className="check-label"><input type="checkbox" name="deleteFromTarget" />
-          Remove the S3 copy after restoring</label>}
+        {isArchive ? <ArchiveOptions mode={mode} canPurge={canPurge} onModeChange={setMode} /> : <>
+          {plan.packedCount > 0 && <label className="check-label"><input type="checkbox" checked={extract} onChange={event => setExtract(event.target.checked)} />
+            <span>Unzip after recall<small className="block text-muted-foreground">Puts the original files back where they were and removes the
+              recalled compressed file. Existing files are never overwritten.</small></span></label>}
+          <label className="check-label"><input type="checkbox" name="deleteFromTarget" />
+            Remove the S3 copy after restoring</label></>}
+        {isArchive && <CompressionOptions value={compression} onChange={setCompression} mode={mode} barelyCompressible={plan.barelyCompressible}
+          paths={selectedItems.filter(item => plan.scopeCounts.get(item.path)).map(item => item.path)} />}
       </div>
       <div className="dialog-footer"><Button type="button" onClick={onClose} disabled={mutation.isPending}>Cancel</Button>
         <Button type="submit" variant="primary" disabled={mutation.isPending || !targets.length}>

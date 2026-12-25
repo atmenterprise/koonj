@@ -1,5 +1,5 @@
 import { bytes } from '../shared/format'
-import type { ConnectorRef, DashboardSummaryDTO, FileMetadataDTO, JobStatus, PaginatedFileResponse,
+import type { Compression, ConnectorRef, DashboardSummaryDTO, FileMetadataDTO, JobStatus, PaginatedFileResponse,
   StorageState, TransferJobDTO } from './types'
 
 const mountedConnectors = new Set(['local', 'smb'])
@@ -24,6 +24,20 @@ export const stateLabels: Record<StorageState, string> = {
   LOCAL_ONLY: 'Local', QUEUED_ARCHIVE: 'Queued for archive', ARCHIVING: 'Archiving',
   ARCHIVED: 'Archived', ARCHIVED_COPY: 'Archived · Copy', ARCHIVED_SYMLINK: 'Archived', QUEUED_RECALL: 'Queued for recall',
   RECALLING: 'Recalling', FAILED: 'Failed',
+}
+
+export const compressionLabels: Record<Compression, string> = { ZIP: 'ZIP', TAR_GZ: 'TAR.GZ' }
+export const compressionExtensions: Record<Compression, string> = { ZIP: '.zip', TAR_GZ: '.tar.gz' }
+
+type PackedFields = Pick<FileMetadataDTO, 'compression' | 's3Key' | 'relativePath'>
+/** A file Koonj compressed, or the link to one, rather than an original that was archived inside it. */
+export function isPacked(file: PackedFields): file is PackedFields & { compression: Compression } {
+  return !!file.compression && file.s3Key === file.relativePath
+}
+
+export function fileStateLabel(file: Pick<FileMetadataDTO, 'storageState'> & Partial<PackedFields>) {
+  const label = stateLabels[file.storageState]
+  return file.compression && label.startsWith('Archived') ? 'Zipped · ' + label : label
 }
 
 export const jobLabels: Record<JobStatus, string> = {

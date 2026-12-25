@@ -28,9 +28,11 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
 
 @Service
 public class FileTransferService {
@@ -49,6 +51,10 @@ public class FileTransferService {
     private final int maxParallelFiles;
     private final long inFlightBytes;
     private final TransferReservations reservations;
+    /** Most files packed into one compressed file, which bounds the memory its list of files takes. */
+    private static final int MAX_BUNDLE_FILES = 100_000;
+    /** Compression is bound by the processor, unlike other transfers, so fewer run at once. */
+    private final Semaphore compressions = new Semaphore(Math.max(1, Runtime.getRuntime().availableProcessors() / 2));
 
     public FileTransferService(ConnectionService connections, StorageConnectors connectors,
                                FileMetadataRepository files, FileMovementRepository movements, CatalogScanService catalog, JobService jobs,
@@ -71,6 +77,9 @@ public class FileTransferService {
         Endpoints endpoints = endpoints(operation, request.sourceConnectionId(), request.targetConnectionId());
         boolean archive = operation == Operation.ARCHIVE;
         String storageClass = storageClass(request.storageClass(), archive, endpoints);
+        Compression compression = request.compression();
+        if (compression != null && !archive) throw new IllegalArgumentException("Compression is only supported for archive");
+        if (request.extract() && archive) throw new IllegalArgumentException("Extraction is only supported for recall");
         Map<String, String> restorePaths = new HashMap<>();
         Set<String> paths = new LinkedHashSet<>();
         Set<String> targetFolders = new LinkedHashSet<>();
@@ -96,15 +105,33 @@ public class FileTransferService {
             }
         }
         if (paths.isEmpty() && targetFolders.isEmpty()) throw new IllegalArgumentException("Provide at least one path, folder, or file ID");
+        if (compression != null) {
+            if (paths.contains("")) throw new IllegalArgumentException("Select a file or folder to compress, not the whole storage");
+            dropNested(paths);
+            exactPaths.retainAll(paths);
+        }
         Set<String> requestedPaths = new LinkedHashSet<>();
         java.util.stream.Stream.concat(paths.stream(), targetFolders.stream())
                 .map(path -> path.isEmpty() ? "/" : path).forEach(requestedPaths::add);
-        var plan = new TransferPlan(storageClass, List.copyOf(paths), List.copyOf(targetFolders), restorePaths, exactPaths, null, null);
+        var plan = new TransferPlan(storageClass, List.copyOf(paths), List.copyOf(targetFolders), restorePaths, exactPaths, null, null,
+                compression, request.extract());
         TransferJob job = jobs.create(operation, request.sourceConnectionId(), request.targetConnectionId(),
                 List.copyOf(requestedPaths), request.archiveMode(), request.deleteFromTarget(), JobService.BACKGROUND, plan, null);
         JobResponse accepted = JobResponse.from(job);
         execute(job);
         return accepted;
+    }
+
+    /** Leaves out what another selected folder already contains, so that nothing is packed twice. */
+    private static void dropNested(Set<String> paths) {
+        paths.removeIf(path -> !path.endsWith("/") && paths.contains(path + "/"));
+        var selected = paths.stream().map(StoragePaths::trimTrailingSlashes).collect(Collectors.toSet());
+        paths.removeIf(path -> {
+            for (int slash = path.indexOf('/'); slash >= 0 && slash < path.length() - 1; slash = path.indexOf('/', slash + 1)) {
+                if (selected.contains(path.substring(0, slash))) return true;
+            }
+            return false;
+        });
     }
 
     private static String storageClass(String requested, boolean archive, Endpoints endpoints) {
@@ -391,6 +418,11 @@ public class FileTransferService {
         Consumer<ScannedFileInfo> enqueue = file -> {
             String key = file.relativePath();
             String target = restorePaths.getOrDefault(key, key);
+            if (plan.compression() != null) {
+                requireFootprint(footprint, key, plan.compression().bundlePath(key));
+                sink.add(key, file.sizeBytes(), () -> archiveBundle(job, endpoints, key));
+                return;
+            }
             requireFootprint(footprint, key, target);
             sink.add(key, file.sizeBytes(),
                     () -> move(job, endpoints, file, target, plan.storageClass(), selection.restoreKeys().get(target), false));
@@ -417,14 +449,23 @@ public class FileTransferService {
             String prefix = folder.isEmpty() ? folder : folder.substring(0, folder.length() - 1);
             if (!folder.isEmpty() && coveredByFolder(folders.keySet(), prefix)) continue;
             boolean[] matched = {false};
+            long[] folderBytes = {0};
             try {
                 endpoints.reader().visitFolderFiles(endpoints.source(), folder, file -> {
                     jobs.checkpoint(job);
                     String key = file.relativePath();
                     if (file.entryType() != EntryType.FILE || !key.startsWith(folder)) return;
                     matched[0] = true;
+                    folderBytes[0] += file.sizeBytes();
+                    if (plan.compression() != null) return;
                     if (!selectedFiles.containsKey(key)) enqueue.accept(file);
                 });
+                if (matched[0] && plan.compression() != null) {
+                    // A copy that finished in an earlier run is done. A purge may still have originals to remove.
+                    if (job.getArchiveMode() == ArchiveMode.COPY && handled.hasSourceFolder(folder)) continue;
+                    requireFootprint(footprint, folder, plan.compression().bundlePath(folder));
+                    sink.add(folder, folderBytes[0], () -> archiveBundle(job, endpoints, folder));
+                }
                 if (!matched[0] && !handled.hasSourceFolder(folder)) {
                     sink.selectionFailed(folders.get(folder), "No regular files found");
                 }
@@ -450,19 +491,8 @@ public class FileTransferService {
 
     private long move(TransferJob job, Endpoints endpoints, ScannedFileInfo found, String targetPath, String storageClass,
                       String reservedSourceKey, boolean refreshSource) throws IOException {
-        var movement = new FileMovement();
-        movement.setJobId(job.getId());
         boolean archive = job.getOperation() == Operation.ARCHIVE;
-        movement.setOperation(archive
-                ? job.getArchiveMode() == ArchiveMode.PURGE ? FileMovement.Operation.ARCHIVE_PURGE : FileMovement.Operation.ARCHIVE_COPY
-                : FileMovement.Operation.RECALL);
-        movement.setSourceConnectionId(endpoints.source().getId());
-        movement.setSourceLocation(endpoints.source().getName());
-        movement.setSourcePath(found.relativePath());
-        movement.setTargetConnectionId(endpoints.target().getId());
-        movement.setTargetLocation(endpoints.target().getName());
-        movement.setTargetPath(targetPath);
-        movement.setSizeBytes(found.sizeBytes());
+        var movement = movement(job, endpoints, found.relativePath(), targetPath, found.sizeBytes());
         try {
             if (reservedSourceKey != null && !reservedSourceKey.equals(found.relativePath())) {
                 throw new IOException("Recall destination is reserved for another archive key");
@@ -488,18 +518,40 @@ public class FileTransferService {
                 }
             }
             if (archive) archive(endpoints, found, storageClass, job.getArchiveMode(), movement);
-            else recall(endpoints, found, targetPath, job.isDeleteFromTarget(), movement);
+            else if (!job.getPlan().extract() || !recallAndExtract(job, endpoints, found, targetPath, movement)) {
+                recall(endpoints, found, targetPath, job.isDeleteFromTarget(), movement, true);
+            }
             return found.sizeBytes();
         } catch (IOException | RuntimeException failure) {
-            // A rolled-back verification may have obtained an ID before the transaction failed.
-            movement.setId(null);
-            movement.setArchiveRemoved(false);
-            movement.setError(StorageErrors.describe(failure));
-            movement.setOutcome(FileMovement.Outcome.FAILED);
-            movement.setRecordedAt(Instant.now());
-            movements.save(movement);
+            recordFailed(movement, failure);
             throw failure;
         }
+    }
+
+    private static FileMovement movement(TransferJob job, Endpoints endpoints, String sourcePath, String targetPath, long size) {
+        var movement = new FileMovement();
+        movement.setJobId(job.getId());
+        movement.setOperation(job.getOperation() == Operation.ARCHIVE
+                ? job.getArchiveMode() == ArchiveMode.PURGE ? FileMovement.Operation.ARCHIVE_PURGE : FileMovement.Operation.ARCHIVE_COPY
+                : FileMovement.Operation.RECALL);
+        movement.setSourceConnectionId(endpoints.source().getId());
+        movement.setSourceLocation(endpoints.source().getName());
+        movement.setSourcePath(sourcePath);
+        movement.setTargetConnectionId(endpoints.target().getId());
+        movement.setTargetLocation(endpoints.target().getName());
+        movement.setTargetPath(targetPath);
+        movement.setSizeBytes(size);
+        return movement;
+    }
+
+    private void recordFailed(FileMovement movement, Exception failure) {
+        // A rolled-back verification may have obtained an ID before the transaction failed.
+        movement.setId(null);
+        movement.setArchiveRemoved(false);
+        movement.setError(StorageErrors.describe(failure));
+        movement.setOutcome(FileMovement.Outcome.FAILED);
+        movement.setRecordedAt(Instant.now());
+        movements.save(movement);
     }
 
     private void recordVerified(FileMovement movement, Instant now) {
@@ -580,6 +632,51 @@ public class FileTransferService {
         local.setErrorMessage(null);
         files.save(local);
 
+        try {
+            publish(endpoints, path, found.sizeBytes(), null, storageClass, movement, () -> source.openReadStream(mounted, path),
+                    () -> checksum(s3, bucket, path), (object, checksum) -> {
+                if (mode == ArchiveMode.PURGE) {
+                    if (!checksum.equals(checksum(source, mounted, path))) throw new IOException("Source changed during archive");
+                    source.replaceWithSymlink(mounted, path, StoragePaths.ARCHIVE_REFERENCE + local.getId(), () -> {
+                        ScannedFileInfo link = exact(source, mounted, path).filter(item -> item.entryType() == EntryType.SYMLINK)
+                                .orElseThrow(() -> new IOException("Archive symbolic link was not created"));
+                        movement.setSymlinkReference(link.symlinkTarget());
+                        recordArchive(local, bucket, object, new ScannedFileInfo(path, found.sizeBytes(),
+                                found.lastModifiedAt(), null, EntryType.SYMLINK, link.symlinkTarget()), checksum, mode, movement);
+                    });
+                } else {
+                    ScannedFileInfo physical = exact(source, mounted, path).filter(item -> item.entryType() == EntryType.FILE)
+                            .orElseThrow(() -> new IOException("Source file disappeared during archive"));
+                    if (!physical.samePhysical(found)) throw new IOException("Source changed during archive");
+                    recordArchive(local, bucket, object, physical, checksum, mode, movement);
+                }
+            });
+        } catch (IOException | RuntimeException failure) {
+            markFailed(source, mounted, path, failure);
+            throw failure;
+        }
+    }
+
+    @FunctionalInterface
+    private interface Content { InputStream open() throws IOException; }
+
+    /** Reads a published object back, checks it, and returns its SHA-256. */
+    @FunctionalInterface
+    private interface Readback { String checksum() throws IOException; }
+
+    @FunctionalInterface
+    private interface PublishCommit { void run(ScannedFileInfo object, String checksum) throws IOException; }
+
+    /**
+     * Writes {@code length} bytes to {@code key} through a verified staging object, then runs {@code commit}. Puts the
+     * previous object back, or removes the new one, when anything fails.
+     *
+     * @param expected the SHA-256 the content must have, or {@code null} to take it from the content
+     */
+    private void publish(Endpoints endpoints, String key, long length, String expected, String storageClass, FileMovement movement,
+                         Content content, Readback readback, PublishCommit commit) throws IOException {
+        StorageConnection bucket = endpoints.target();
+        StorageConnector s3 = endpoints.writer();
         String staging = StoragePaths.ARCHIVE_STAGING_PREFIX + UUID.randomUUID();
         String backup = staging + "-previous";
         Optional<ScannedFileInfo> previous = Optional.empty();
@@ -587,15 +684,15 @@ public class FileTransferService {
         boolean preserveBackup = false;
         String backupChecksum = null;
         try {
-            previous = exact(s3, bucket, path);
+            previous = exact(s3, bucket, key);
             if (previous.isPresent()) {
                 ScannedFileInfo prior = previous.get();
                 MessageDigest digest = sha256();
-                try (var stream = new DigestInputStream(s3.openReadStream(bucket, path), digest)) {
+                try (var stream = new DigestInputStream(s3.openReadStream(bucket, key), digest)) {
                     s3.writeStream(bucket, backup, stream, prior.sizeBytes(), null);
                 }
                 backupChecksum = encode(digest.digest());
-                FileMetadata known = catalog.entry(bucket, path);
+                FileMetadata known = catalog.entry(bucket, key);
                 boolean knownVersion = prior.sizeBytes() == known.getSizeBytes()
                         && Objects.equals(prior.lastModifiedAt(), known.getLastModifiedAt());
                 if ((knownVersion && known.getChecksumSha256() != null && !backupChecksum.equals(known.getChecksumSha256()))
@@ -604,50 +701,36 @@ public class FileTransferService {
                 }
             }
 
-            var tracked = Checksums.track(source.openReadStream(mounted, path), PROVIDER_ALGORITHMS);
+            var tracked = Checksums.track(content.open(), PROVIDER_ALGORITHMS);
             try (var stream = tracked) {
-                s3.writeStream(bucket, staging, stream, found.sizeBytes(), null);
+                s3.writeStream(bucket, staging, stream, length, null);
             }
             String checksum = tracked.checksums().stream()
                     .filter(item -> item.algorithm().equals(ProviderChecksum.SHA256)).findFirst().orElseThrow().value();
             movement.setSourceChecksum(checksum);
+            if (expected != null && !expected.equals(checksum)) throw new IOException("Source changed during archive");
             if (!checksum.equals(checksum(s3, bucket, staging))) throw new IOException("Archive checksum mismatch");
 
             publishAttempted = true;
             try (InputStream verified = verifying(s3.openReadStream(bucket, staging), checksum)) {
-                s3.writeStream(bucket, path, verified, found.sizeBytes(), storageClass);
+                s3.writeStream(bucket, key, verified, length, storageClass);
             }
-            movement.setTargetChecksum(checksum(s3, bucket, path));
+            movement.setTargetChecksum(readback.checksum());
             if (!checksum.equals(movement.getTargetChecksum())) throw new IOException("Published archive checksum mismatch");
             // Koonj's SHA-256 is the source of truth; where the provider keeps its own checksums, they must agree.
-            var mismatched = Checksums.mismatches(tracked.checksums(), s3.providerChecksums(bucket, path));
+            var mismatched = Checksums.mismatches(tracked.checksums(), s3.providerChecksums(bucket, key));
             if (!mismatched.isEmpty()) {
                 throw new IOException("Storage provider " + String.join(", ", mismatched) + " checksum mismatch");
             }
-            ScannedFileInfo object = exact(s3, bucket, path)
-                    .orElseThrow(() -> new IOException("Uploaded archive object could not be found"));
-            if (mode == ArchiveMode.PURGE) {
-                if (!checksum.equals(checksum(source, mounted, path))) throw new IOException("Source changed during archive");
-                source.replaceWithSymlink(mounted, path, StoragePaths.ARCHIVE_REFERENCE + local.getId(), () -> {
-                    ScannedFileInfo link = exact(source, mounted, path).filter(item -> item.entryType() == EntryType.SYMLINK)
-                            .orElseThrow(() -> new IOException("Archive symbolic link was not created"));
-                    movement.setSymlinkReference(link.symlinkTarget());
-                    recordArchive(local, bucket, object, new ScannedFileInfo(path, found.sizeBytes(),
-                            found.lastModifiedAt(), null, EntryType.SYMLINK, link.symlinkTarget()), checksum, mode, movement);
-                });
-            } else {
-                ScannedFileInfo physical = exact(source, mounted, path).filter(item -> item.entryType() == EntryType.FILE)
-                        .orElseThrow(() -> new IOException("Source file disappeared during archive"));
-                if (!physical.samePhysical(found)) throw new IOException("Source changed during archive");
-                recordArchive(local, bucket, object, physical, checksum, mode, movement);
-            }
+            commit.run(exact(s3, bucket, key)
+                    .orElseThrow(() -> new IOException("Uploaded archive object could not be found")), checksum);
         } catch (IOException | RuntimeException failure) {
             if (publishAttempted) {
-                if (previous.isEmpty()) suppress(failure, () -> s3.deleteFile(bucket, path));
+                if (previous.isEmpty()) suppress(failure, () -> s3.deleteFile(bucket, key));
                 else {
                     ScannedFileInfo prior = previous.get();
                     try (InputStream stream = verifying(s3.openReadStream(bucket, backup), backupChecksum)) {
-                        s3.writeStream(bucket, path, stream, prior.sizeBytes(), prior.storageClass());
+                        s3.writeStream(bucket, key, stream, prior.sizeBytes(), prior.storageClass());
                     } catch (IOException | RuntimeException rollback) {
                         preserveBackup = true;
                         failure.addSuppressed(rollback);
@@ -656,12 +739,468 @@ public class FileTransferService {
                     }
                 }
             }
-            markFailed(source, mounted, path, failure);
             throw failure;
         } finally {
             removeStaging(s3, bucket, staging);
             if (previous.isPresent() && !preserveBackup) removeStaging(s3, bucket, backup);
         }
+    }
+
+    /** The files of one packed file, with the SHA-256 of each and of the packed file itself. */
+    private record Bundle(List<ScannedFileInfo> files, Map<String, String> checksums, long length, String checksum, long originalBytes) {}
+
+    /** Packs a file, or a folder given with a trailing slash, into one object. Originals are only removed once that is recorded. */
+    private long archiveBundle(TransferJob job, Endpoints endpoints, String path) throws IOException {
+        Compression format = job.getPlan().compression();
+        String key = format.bundlePath(path);
+        var movement = movement(job, endpoints, path, key, 0);
+        movement.setCompression(format);
+        try {
+            StoragePaths.requireSafe(key);
+            StorageConnection mounted = endpoints.source();
+            StorageConnection bucket = endpoints.target();
+            StorageConnector source = endpoints.reader();
+            boolean purge = job.getArchiveMode() == ArchiveMode.PURGE;
+            if (files.findByTargetConnectionIdAndS3Key(bucket.getId(), key).stream()
+                    .anyMatch(binding -> !binding.getConnection().getId().equals(mounted.getId()))) {
+                throw new IOException("Archive key already belongs to another source connection");
+            }
+            var found = bundleFiles(job, endpoints, path);
+            long originalBytes = found.stream().mapToLong(ScannedFileInfo::sizeBytes).sum();
+            movement.setSizeBytes(originalBytes);
+
+            FileMetadata link = catalog.entry(mounted, key);
+            var occupied = exact(source, mounted, key);
+            if (occupied.isPresent()) {
+                boolean archived = occupied.get().entryType() == EntryType.SYMLINK
+                        && matchesArchiveLink(link, bucket, key, occupied.get().symlinkTarget());
+                if (purge && archived && !found.isEmpty() && allArchived(found, mounted, bucket, path, key)) {
+                    // An earlier run recorded the archive but did not get to remove every original.
+                    removeOriginals(job, endpoints, path, key);
+                    return originalBytes;
+                }
+                // A crash can leave the empty file that a link was about to replace.
+                boolean placeholder = link.getCompression() != null && occupied.get().entryType() == EntryType.FILE
+                        && occupied.get().sizeBytes() == 0;
+                if (!placeholder) {
+                    throw new IOException(archived ? key + " already links to an archive. Recall or rename it first"
+                            : key + " already exists on the source");
+                }
+            }
+            if (found.isEmpty()) throw new IOException("No regular files found");
+
+            Bundle bundle = pack(endpoints, format, path, found, originalBytes);
+            PublishCommit commit = (object, checksum) -> commitBundle(job, endpoints, path, format, bundle, link, object, checksum);
+            if (exact(endpoints.writer(), bucket, key).isPresent()) {
+                adoptBundle(endpoints, format, key, bundle, commit);
+            } else {
+                publish(endpoints, key, bundle.length(), bundle.checksum(), job.getPlan().storageClass(), movement,
+                        () -> packing(endpoints, format, path, found), () -> verifyBundle(endpoints, format, key, bundle), commit);
+            }
+            if (purge) removeOriginals(job, endpoints, path, key);
+            return originalBytes;
+        } catch (IOException | RuntimeException failure) {
+            recordFailed(movement, failure);
+            throw failure;
+        }
+    }
+
+    private List<ScannedFileInfo> bundleFiles(TransferJob job, Endpoints endpoints, String path) throws IOException {
+        if (!path.endsWith("/")) {
+            return exact(endpoints.reader(), endpoints.source(), path).filter(file -> file.entryType() == EntryType.FILE)
+                    .map(List::of).orElse(List.of());
+        }
+        var found = new ArrayList<ScannedFileInfo>();
+        int[] links = {0};
+        endpoints.reader().visitFolderFiles(endpoints.source(), path, file -> {
+            if (!file.relativePath().startsWith(path)) return;
+            if (file.entryType() == EntryType.SYMLINK) links[0]++;
+            if (file.entryType() != EntryType.FILE) return;
+            if (found.size() == MAX_BUNDLE_FILES) {
+                throw new IllegalArgumentException("A compressed file can hold up to " + MAX_BUNDLE_FILES + " files. Select smaller folders");
+            }
+            StoragePaths.requireSafe(file.relativePath());
+            found.add(file);
+        });
+        if (links[0] > 0) {
+            log(job, JobEvent.Level.WARNING, path, links[0] + " links were left in place. Compressed files hold regular files only");
+        }
+        found.sort(Comparator.comparing(ScannedFileInfo::relativePath));
+        return found;
+    }
+
+    private void log(TransferJob job, JobEvent.Level level, String path, String message) {
+        jobs.log(job.getId(), Instant.now(), level, path, message);
+    }
+
+    /** The folder that holds {@code path}, with a trailing slash, or an empty string. */
+    private static String parent(String path) {
+        return path.substring(0, StoragePaths.trimTrailingSlashes(path).lastIndexOf('/') + 1);
+    }
+
+    private static BundleCodec.PackingStream packing(Endpoints endpoints, Compression format, String path, List<ScannedFileInfo> found)
+            throws IOException {
+        int base = parent(path).length();
+        return new BundleCodec.PackingStream(format, found.stream().map(file -> new BundleCodec.Entry(
+                file.relativePath().substring(base), file.relativePath(), file.sizeBytes(), file.lastModifiedAt())).toList(),
+                entry -> endpoints.reader().openReadStream(endpoints.source(), entry.path()));
+    }
+
+    /** Packs once without storing the result: storage needs the exact length before the first byte. */
+    private Bundle pack(Endpoints endpoints, Compression format, String path, List<ScannedFileInfo> found, long originalBytes)
+            throws IOException {
+        return compressing(() -> {
+            MessageDigest digest = sha256();
+            try (var packing = packing(endpoints, format, path, found); var stream = new DigestInputStream(packing, digest)) {
+                long length = stream.transferTo(OutputStream.nullOutputStream());
+                return new Bundle(found, packing.checksums(), length, encode(digest.digest()), originalBytes);
+            }
+        });
+    }
+
+    @FunctionalInterface
+    private interface Compressing<T> { T run() throws IOException; }
+
+    private <T> T compressing(Compressing<T> work) throws IOException {
+        try {
+            compressions.acquire();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Interrupted while waiting to compress", interrupted);
+        }
+        try {
+            return work.run();
+        } finally {
+            compressions.release();
+        }
+    }
+
+    /** Unpacks the stored object and compares every file in it with the source's. Returns the object's own SHA-256. */
+    private static String verifyBundle(Endpoints endpoints, Compression format, String key, Bundle bundle) throws IOException {
+        MessageDigest digest = sha256();
+        try (var stream = new DigestInputStream(endpoints.writer().openReadStream(endpoints.target(), key), digest)) {
+            var missing = new HashMap<>(bundle.checksums());
+            BundleCodec.unpack(format, stream, (name, content) -> {
+                MessageDigest entry = sha256();
+                new DigestInputStream(content, entry).transferTo(OutputStream.nullOutputStream());
+                if (!encode(entry.digest()).equals(missing.remove(name))) {
+                    throw new IOException("Compressed archive does not match the source: " + name);
+                }
+            });
+            if (!missing.isEmpty()) throw new IOException("Compressed archive is missing " + missing.size() + " files");
+            stream.transferTo(OutputStream.nullOutputStream());
+        }
+        return encode(digest.digest());
+    }
+
+    /** Uses an object that already holds exactly these files, such as one an interrupted job left. Never replaces another. */
+    private static void adoptBundle(Endpoints endpoints, Compression format, String key, Bundle bundle, PublishCommit commit)
+            throws IOException {
+        String checksum;
+        try {
+            checksum = verifyBundle(endpoints, format, key, bundle);
+        } catch (IOException different) {
+            throw new IOException("The archive already has a different " + key + ". Rename the source or remove that object first", different);
+        }
+        ScannedFileInfo object = exact(endpoints.writer(), endpoints.target(), key)
+                .orElseThrow(() -> new IOException("Archive object could not be found"));
+        commit.run(object, checksum);
+    }
+
+    private void commitBundle(TransferJob job, Endpoints endpoints, String path, Compression format, Bundle bundle, FileMetadata link,
+                              ScannedFileInfo object, String checksum) throws IOException {
+        StorageConnection mounted = endpoints.source();
+        StorageConnector source = endpoints.reader();
+        String key = object.relativePath();
+        var current = new ArrayList<ScannedFileInfo>(bundle.files().size());
+        for (var file : bundle.files()) {
+            var physical = exact(source, mounted, file.relativePath());
+            if (physical.isEmpty() || !physical.get().samePhysical(file)) {
+                throw new IOException("Source changed during archive: " + file.relativePath());
+            }
+            current.add(physical.get());
+        }
+        if (job.getArchiveMode() == ArchiveMode.COPY) {
+            recordBundle(job, endpoints, path, format, bundle, current, object, checksum, null, null);
+            return;
+        }
+        // Links can only replace a file, so an empty one holds the place.
+        describeBundle(link, format, bundle);
+        link.setStorageState(StorageState.ARCHIVING);
+        FileMetadata saved = files.save(link);
+        try {
+            source.writeStream(mounted, key, InputStream.nullInputStream(), 0, null);
+            source.replaceWithSymlink(mounted, key, StoragePaths.ARCHIVE_REFERENCE + saved.getId(), () -> {
+                ScannedFileInfo stub = exact(source, mounted, key).filter(item -> item.entryType() == EntryType.SYMLINK)
+                        .orElseThrow(() -> new IOException("Archive symbolic link was not created"));
+                recordBundle(job, endpoints, path, format, bundle, current, object, checksum, saved,
+                        new ScannedFileInfo(key, object.sizeBytes(), stub.lastModifiedAt(), null, EntryType.SYMLINK, stub.symlinkTarget()));
+            });
+        } catch (IOException | RuntimeException failure) {
+            suppress(failure, () -> {
+                if (exact(source, mounted, key).filter(item -> item.entryType() == EntryType.FILE && item.sizeBytes() == 0).isPresent()) {
+                    source.deleteFile(mounted, key);
+                }
+                files.deleteById(saved.getId());
+            });
+            throw failure;
+        }
+    }
+
+    private static void describeBundle(FileMetadata file, Compression format, Bundle bundle) {
+        file.setCompression(format);
+        file.setOriginalSizeBytes(bundle.originalBytes());
+        file.setEntryCount(bundle.files().size());
+        file.setErrorMessage(null);
+    }
+
+    /** Records the object, its link if there is one, and every original, which stays an archived copy until it is removed. */
+    private void recordBundle(TransferJob job, Endpoints endpoints, String path, Compression format, Bundle bundle,
+                              List<ScannedFileInfo> current, ScannedFileInfo object, String checksum, FileMetadata link, ScannedFileInfo stub) {
+        StorageConnection mounted = endpoints.source();
+        StorageConnection bucket = endpoints.target();
+        String key = object.relativePath();
+        int base = parent(path).length();
+        transaction.executeWithoutResult(status -> {
+            Instant now = Instant.now();
+            var known = known(mounted, path);
+            FileMetadata target = catalog.entry(bucket, key);
+            CatalogScanService.updatePhysical(target, object);
+            describeBundle(target, format, bundle);
+            target.setStorageState(StorageState.ARCHIVED);
+            target.setChecksumSha256(checksum);
+            target.setS3Key(key);
+            target.setS3StorageClass(object.storageClass());
+            target.setArchivedAt(now);
+            files.save(target);
+            if (link != null) {
+                CatalogScanService.updatePhysical(link, stub);
+                link.setStorageState(StorageState.ARCHIVED_SYMLINK);
+                bind(link, bucket, object, checksum, now);
+                files.save(link);
+            }
+            var originals = new ArrayList<FileMetadata>(current.size());
+            var records = new ArrayList<FileMovement>(current.size());
+            for (var file : current) {
+                String original = bundle.checksums().get(file.relativePath().substring(base));
+                FileMetadata row = known.get(file.relativePath());
+                if (row == null) row = CatalogScanService.newEntry(mounted, file.relativePath());
+                CatalogScanService.updatePhysical(row, file);
+                CatalogScanService.recordOwnRead(row, file);
+                row.setStorageState(StorageState.ARCHIVED_COPY);
+                row.setErrorMessage(null);
+                row.setCompression(format);
+                bind(row, bucket, object, original, now);
+                originals.add(row);
+
+                var movement = movement(job, endpoints, file.relativePath(), key, file.sizeBytes());
+                movement.setCompression(format);
+                movement.setSymlinkReference(stub == null ? null : stub.symlinkTarget());
+                // The stored file was unpacked and matched against this checksum before the commit.
+                movement.setSourceChecksum(original);
+                movement.setTargetChecksum(original);
+                movement.setOutcome(FileMovement.Outcome.VERIFIED);
+                movement.setRecordedAt(now);
+                records.add(movement);
+            }
+            files.saveAll(originals);
+            movements.saveAll(records);
+        });
+    }
+
+    private static void bind(FileMetadata file, StorageConnection bucket, ScannedFileInfo object, String checksum, Instant archivedAt) {
+        file.setTargetConnection(bucket);
+        file.setS3Key(object.relativePath());
+        file.setS3StorageClass(object.storageClass());
+        file.setChecksumSha256(checksum);
+        file.setArchivedAt(archivedAt);
+    }
+
+    private Map<String, FileMetadata> known(StorageConnection connection, String path) {
+        if (!path.endsWith("/")) {
+            return files.findByConnectionIdAndRelativePath(connection.getId(), path).map(file -> Map.of(path, file)).orElse(Map.of());
+        }
+        // LIKE can ignore case, so check the folder again.
+        return files.below(connection.getId(), JobService.prefixPattern(path)).stream()
+                .filter(file -> file.getRelativePath().startsWith(path))
+                .collect(Collectors.toMap(FileMetadata::getRelativePath, file -> file));
+    }
+
+    private static boolean inBundle(FileMetadata row, StorageConnection bucket, String key) {
+        return row != null && row.getStorageState() == StorageState.ARCHIVED_COPY && key.equals(row.getS3Key())
+                && row.getTargetConnection() != null && row.getTargetConnection().getId().equals(bucket.getId());
+    }
+
+    private static boolean unchanged(FileMetadata row, ScannedFileInfo physical) {
+        return physical.entryType() == EntryType.FILE && physical.sizeBytes() == row.getSizeBytes()
+                && Objects.equals(physical.lastModifiedAt(), row.getLastModifiedAt());
+    }
+
+    private boolean allArchived(List<ScannedFileInfo> found, StorageConnection mounted, StorageConnection bucket, String path, String key) {
+        var known = known(mounted, path);
+        return found.stream().allMatch(file -> inBundle(known.get(file.relativePath()), bucket, key)
+                && unchanged(known.get(file.relativePath()), file));
+    }
+
+    /**
+     * Removes originals that are safely archived, then the folders that leaves empty. Files that were added or changed
+     * meanwhile stay. The archive is already complete, so anything left behind is a warning and not a failure.
+     */
+    private void removeOriginals(TransferJob job, Endpoints endpoints, String path, String key) {
+        StorageConnection mounted = endpoints.source();
+        StorageConnector source = endpoints.reader();
+        for (var row : known(mounted, path).values()) {
+            if (!inBundle(row, endpoints.target(), key)) continue;
+            String original = row.getRelativePath();
+            try {
+                var physical = exact(source, mounted, original);
+                if (physical.isPresent() && !unchanged(row, physical.get())) {
+                    log(job, JobEvent.Level.WARNING, original, "Kept because it changed after it was archived in " + key);
+                    continue;
+                }
+                if (physical.isPresent()) source.deleteFile(mounted, original);
+                files.delete(row);
+            } catch (IOException | RuntimeException failure) {
+                log(job, JobEvent.Level.WARNING, original, "Archived in " + key + ", but the original could not be removed: "
+                        + StorageErrors.describe(failure));
+            }
+        }
+        if (path.endsWith("/")) removeEmptyFolders(job, endpoints, path);
+    }
+
+    private void removeEmptyFolders(TransferJob job, Endpoints endpoints, String path) {
+        StorageConnection mounted = endpoints.source();
+        String folder = StoragePaths.trimTrailingSlashes(path);
+        try {
+            var folders = new TreeSet<String>(Comparator.reverseOrder());
+            folders.add(folder);
+            endpoints.reader().visitFolderFiles(mounted, path, item -> {
+                if (item.entryType() == EntryType.DIRECTORY && item.relativePath().startsWith(path)) folders.add(item.relativePath());
+            });
+            boolean kept = false;
+            // Reverse order puts the contents of a folder before the folder.
+            for (String empty : folders) {
+                if (!endpoints.reader().deleteEmptyDirectory(mounted, empty)) kept = true;
+                else files.findByConnectionIdAndRelativePath(mounted.getId(), empty).ifPresent(files::delete);
+            }
+            if (kept) log(job, JobEvent.Level.WARNING, path, "Some folders were kept because they still have content or the connector cannot remove folders");
+        } catch (IOException | RuntimeException failure) {
+            log(job, JobEvent.Level.WARNING, path, "Empty folders could not be removed: " + StorageErrors.describe(failure));
+        }
+    }
+
+    /** Where the contents of the packed file at {@code key} go when it is recalled to {@code targetPath}. */
+    static String extractionRoot(String key, String targetPath) {
+        Compression format = Compression.ofPath(key);
+        return parent(targetPath) + format.originalPath(key).substring(parent(key).length());
+    }
+
+    /**
+     * Recalls a packed file, unpacks it beside itself and removes it. Returns false, having done nothing, when Koonj did
+     * not pack the object. The archive copy is only removed after every file is in place.
+     */
+    private boolean recallAndExtract(TransferJob job, Endpoints endpoints, ScannedFileInfo found, String targetPath, FileMovement movement)
+            throws IOException {
+        StorageConnection bucket = endpoints.source();
+        StorageConnection mounted = endpoints.target();
+        StorageConnector source = endpoints.writer();
+        String key = found.relativePath();
+        Compression format = catalog.entry(bucket, key).getCompression();
+        var contents = format == null ? List.<FileMovement>of()
+                : movements.bundleContents(bucket.getId(), key, PageRequest.of(0, MAX_BUNDLE_FILES)).getContent();
+        if (contents.isEmpty()) {
+            log(job, JobEvent.Level.INFO, key, "Recalled without extracting because Koonj has no record of compressing it");
+            return false;
+        }
+        movement.setCompression(format);
+        String root = extractionRoot(key, targetPath);
+        var footprint = reservations.footprint(job, bucket, mounted);
+        String destination = parent(targetPath);
+        int base = parent(key).length();
+        String name = root.substring(destination.length());
+        var expected = new HashMap<String, FileMovement>();
+        for (var item : contents) {
+            String entry = item.getSourcePath().substring(base);
+            if (!entry.equals(name) && !entry.startsWith(name + "/")) throw new IOException("Unexpected file in the archive record: " + entry);
+            StoragePaths.requireSafe(entry);
+            requireFootprint(footprint, key, destination + entry);
+            expected.put(entry, item);
+            // Checked before anything is recalled, so that a conflict leaves the link as it was.
+            present(source, mounted, destination + entry, item);
+        }
+        recall(endpoints, found, targetPath, false, movement, false);
+
+        var missing = new HashMap<>(expected);
+        try (var packed = source.openReadStream(mounted, targetPath)) {
+            BundleCodec.unpack(format, packed, (entry, content) -> {
+                var item = missing.remove(entry);
+                if (item == null) throw new IOException("The compressed file has an unexpected entry: " + entry);
+                if (present(source, mounted, destination + entry, item)) return;
+                source.writeStream(mounted, destination + entry, verifying(content, item.getSourceChecksum()), item.getSizeBytes(), null);
+            });
+        }
+        if (!missing.isEmpty()) throw new IOException("The compressed file is missing " + missing.size() + " files");
+
+        var restored = new ArrayList<ScannedFileInfo>(expected.size());
+        for (String entry : new TreeSet<>(expected.keySet())) {
+            restored.add(exact(source, mounted, destination + entry)
+                    .orElseThrow(() -> new IOException("Extracted file could not be found: " + entry)));
+        }
+        source.deleteFile(mounted, targetPath);
+        boolean remove = job.isDeleteFromTarget();
+        if (remove) endpoints.reader().deleteFile(bucket, key);
+        transaction.executeWithoutResult(status -> {
+            Instant now = Instant.now();
+            var known = new HashMap<>(known(mounted, root));
+            known.putAll(known(mounted, root + "/"));
+            var rows = new ArrayList<FileMetadata>(restored.size());
+            var records = new ArrayList<FileMovement>(restored.size());
+            for (var file : restored) {
+                var item = expected.get(file.relativePath().substring(destination.length()));
+                FileMetadata row = known.get(file.relativePath());
+                if (row == null) row = CatalogScanService.newEntry(mounted, file.relativePath());
+                CatalogScanService.updatePhysical(row, file);
+                CatalogScanService.recordAccess(row, file);
+                CatalogScanService.clearCompression(row);
+                row.setStorageState(StorageState.LOCAL_ONLY);
+                row.setErrorMessage(null);
+                row.setChecksumSha256(item.getSourceChecksum());
+                row.setTargetConnection(null);
+                row.setS3Key(null);
+                row.setS3StorageClass(null);
+                row.setArchivedAt(null);
+                rows.add(row);
+
+                var record = movement(job, endpoints, key, file.relativePath(), file.sizeBytes());
+                record.setCompression(format);
+                record.setArchiveRemoved(remove);
+                record.setSourceChecksum(item.getSourceChecksum());
+                record.setTargetChecksum(item.getSourceChecksum());
+                record.setOutcome(FileMovement.Outcome.VERIFIED);
+                record.setRecordedAt(now);
+                records.add(record);
+            }
+            files.saveAll(rows);
+            movements.saveAll(records);
+            files.findByConnectionIdAndRelativePath(mounted.getId(), targetPath).ifPresent(files::delete);
+            if (remove) {
+                files.findByConnectionIdAndRelativePath(bucket.getId(), key).ifPresent(files::delete);
+                catalog.clearArchiveCopiesForKey(bucket.getId(), key);
+            }
+        });
+        return true;
+    }
+
+    /** Whether the file is already there with the same contents. Fails when something else is. */
+    private static boolean present(StorageConnector connector, StorageConnection connection, String path, FileMovement expected)
+            throws IOException {
+        var existing = exact(connector, connection, path);
+        if (existing.isEmpty()) return false;
+        if (existing.get().entryType() != EntryType.FILE || existing.get().sizeBytes() != expected.getSizeBytes()
+                || !checksum(connector, connection, path).equals(expected.getSourceChecksum())) {
+            throw new IOException("Not extracted because a different " + path + " already exists");
+        }
+        return true;
     }
 
     private void recordArchive(FileMetadata local, StorageConnection bucket, ScannedFileInfo object,
@@ -699,8 +1238,8 @@ public class FileTransferService {
         }
     }
 
-    private void recall(Endpoints endpoints, ScannedFileInfo found, String path, boolean deleteFromTarget, FileMovement movement)
-            throws IOException {
+    private void recall(Endpoints endpoints, ScannedFileInfo found, String path, boolean deleteFromTarget, FileMovement movement,
+                        boolean record) throws IOException {
         StorageConnection bucket = endpoints.source();
         StorageConnection mounted = endpoints.target();
         StorageConnector s3 = endpoints.reader();
@@ -754,6 +1293,7 @@ public class FileTransferService {
                             file.setTargetConnection(deleteFromTarget ? null : bucket);
                             file.setS3Key(deleteFromTarget ? null : key);
                             file.setS3StorageClass(deleteFromTarget ? null : found.storageClass());
+                            CatalogScanService.clearCompression(file);
                             files.save(file);
 
                             if (deleteFromTarget) {
@@ -768,7 +1308,7 @@ public class FileTransferService {
                                 files.save(object);
                             }
                             movement.setArchiveRemoved(deleteFromTarget);
-                            recordVerified(movement, Instant.now());
+                            if (record) recordVerified(movement, Instant.now());
                         });
                     } catch (RuntimeException failure) {
                         if (deleteFromTarget) suppress(failure, () -> {
@@ -860,7 +1400,7 @@ public class FileTransferService {
         };
     }
 
-    private static MessageDigest sha256() {
+    static MessageDigest sha256() {
         try {
             return MessageDigest.getInstance("SHA-256");
         } catch (NoSuchAlgorithmException failure) {

@@ -4,7 +4,9 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 import uk.appsthatmatter.koonj.server.connector.StoragePaths;
+import uk.appsthatmatter.koonj.server.dto.BundleEntryResponse;
 import uk.appsthatmatter.koonj.server.dto.FileMovementResponse;
+import uk.appsthatmatter.koonj.server.dto.FileResponse;
 import uk.appsthatmatter.koonj.server.dto.PageResponse;
 import uk.appsthatmatter.koonj.server.entity.FileMovement;
 import uk.appsthatmatter.koonj.server.entity.StorageConnection;
@@ -31,6 +33,13 @@ public class FileLineageService {
     public PageResponse<FileMovementResponse> forFile(UUID connectionId, String path, int page, int size) {
         return PageResponse.from(movements.forFile(connectionId, relativePath(path), PageRequest.of(page, size))
                 .map(FileMovementResponse::from));
+    }
+
+    /** The files inside a packed file or the packed file a link points to. Empty for any other file. */
+    public PageResponse<BundleEntryResponse> contents(FileResponse file, int page, int size) {
+        UUID archive = file.targetConnectionId() == null ? file.connectionId() : file.targetConnectionId();
+        String key = file.compression() == null || !file.relativePath().equals(file.s3Key()) ? "" : file.s3Key();
+        return PageResponse.from(movements.bundleContents(archive, key, PageRequest.of(page, size)).map(BundleEntryResponse::from));
     }
 
     public StreamingResponseBody folderReport(UUID connectionId, String path) {

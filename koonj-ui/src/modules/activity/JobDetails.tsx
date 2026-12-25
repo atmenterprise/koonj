@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { queryKeys } from '../../api/hooks/queries'
-import { isActiveJob } from '../../api/mappers'
+import { compressionLabels, isActiveJob } from '../../api/mappers'
 import { transferService } from '../../api/services/transferService'
 import type { PageResponse, TransferJobDTO } from '../../api/types'
 import { LoadingRows } from '../../shared/ui/feedback'
@@ -105,6 +105,8 @@ export function JobDetails({ job, id, actor }: { job: TransferJobDTO; id: string
         <div><dt>Transferred</dt><dd>{bytes(job.transferredBytes)} / {bytes(job.totalBytes)}</dd></div>
         <div><dt>Failures</dt><dd>{count(job.failedFiles)}</dd></div>
         {job.operation === 'ARCHIVE' && job.archiveMode && <div><dt>Archive mode</dt><dd>{job.archiveMode === 'PURGE' ? 'Purge' : 'Copy'}</dd></div>}
+        {job.compression && <div><dt>Compression</dt><dd>{compressionLabels[job.compression]}</dd></div>}
+        {job.extract && <div><dt>Unzip after recall</dt><dd>Yes</dd></div>}
         {job.requestedPaths.length > 0 && <div className="activity-job-paths"><dt>Requested paths</dt>
           <dd><ul>{job.requestedPaths.map(path => <li key={path}><code>{path}</code></li>)}</ul></dd></div>}
       </dl>

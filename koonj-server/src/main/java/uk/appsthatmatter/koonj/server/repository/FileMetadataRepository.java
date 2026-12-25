@@ -28,6 +28,10 @@ public interface FileMetadataRepository extends JpaRepository<FileMetadata, UUID
     List<FileMetadata> findByTargetConnectionIdAndS3Key(UUID targetId, String key);
     List<FileMetadata> findByConnectionId(UUID connectionId);
     List<FileMetadata> findByTargetConnectionIdAndStorageStateIn(UUID targetId, Collection<StorageState> states);
+
+    @Query("select f from FileMetadata f where f.connection.id = :connectionId and f.relativePath like :pattern escape '!'")
+    List<FileMetadata> below(UUID connectionId, String pattern);
+
     boolean existsByConnectionIdOrTargetConnectionId(UUID connectionId, UUID targetId);
 
     @Query("""
@@ -42,7 +46,7 @@ public interface FileMetadataRepository extends JpaRepository<FileMetadata, UUID
 
     @Query("""
             select new uk.appsthatmatter.koonj.server.dto.StorageUsage$Reclaimed(
-                link.connection.id, object.connection.id, count(link), sum(object.sizeBytes))
+                link.connection.id, object.connection.id, count(link), sum(coalesce(object.originalSizeBytes, object.sizeBytes)))
             from FileMetadata link join FileMetadata object
                 on object.connection.id = link.targetConnection.id and object.relativePath = link.s3Key
             where link.connection.projectId = :projectId and object.connection.projectId = :projectId

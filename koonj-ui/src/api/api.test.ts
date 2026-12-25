@@ -104,13 +104,19 @@ describe('catalog API', () => {
   })
 })
 
+it('reads a page of the files inside a compressed archive', async () => {
+  const page = { content: [{ path: 'docs/a.txt', sizeBytes: 3, checksumSha256: 'abc' }], page: 1, size: 50, totalElements: 51, totalPages: 2 }
+  mock.onGet('/catalog/files/file-id/contents', { params: { page: 1, size: 50 } }).reply(200, page)
+  expect(await catalogService.getFileContents('file-id', 1)).toEqual(page)
+})
+
 describe('transfers and cache invalidation', () => {
   const filesKey = [...queryKeys.files, { page: 0 }]
   beforeEach(() => client.setQueryData(filesKey, []))
 
   it('posts the exact archive payload and invalidates catalog and jobs', async () => {
     const payload: ArchiveRequest = { sourceConnectionId: 'local-id', targetConnectionId: 's3-id',
-      paths: ['docs/report.txt'], storageClass: 'STANDARD', archiveMode: 'PURGE' }
+      paths: ['docs/report.txt'], storageClass: 'STANDARD', archiveMode: 'PURGE', compression: 'ZIP' }
     mock.onPost('/transfers/archive').reply(config => {
       expect(JSON.parse(config.data)).toEqual(payload)
       return [202, job]

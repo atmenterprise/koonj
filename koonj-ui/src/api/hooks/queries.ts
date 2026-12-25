@@ -127,6 +127,13 @@ export function useCatalogFileAttributes(fileId?: string) {
     queryFn: ({ signal }) => catalogService.getFileAttributes(fileId!, signal) })
 }
 
+/** The files inside a compressed archive. */
+export function useFileContents(fileId: string, page: number) {
+  return useQuery({ queryKey: [...queryKeys.files, 'contents', fileId, page], placeholderData: keepPreviousData,
+    meta: { errorTitle: 'Could not load archive contents' },
+    queryFn: ({ signal }) => catalogService.getFileContents(fileId, page, signal) })
+}
+
 async function collectPages<T extends { id: string }>(read: (page: number) => Promise<PageResponse<T>>) {
   const first = await read(0)
   const records = [...first.content]
