@@ -1,5 +1,5 @@
 import { apiClient } from '../client'
-import type { AuthOptions, ConnectionHealthDTO, CreateConnectionRequest, StorageConnectionDTO, StorageCredentialInput, StorageLocationStatusDTO, StorageUsageDTO } from '../types'
+import type { AuthOptions, ConnectionHealthDTO, ConnectionHealthStatusDTO, CreateConnectionRequest, StorageConnectionDTO, StorageCredentialInput, StorageLocationStatusDTO, StorageUsageDTO } from '../types'
 
 export const connectionService = {
   async getAuthOptions(signal?: AbortSignal) {
@@ -16,6 +16,13 @@ export const connectionService = {
   },
   async getStatus(id: string, signal?: AbortSignal) {
     return (await apiClient.get<ConnectionHealthDTO>(`/connections/${id}/status`, { signal })).data
+  },
+  async getHealth(signal?: AbortSignal) {
+    return (await apiClient.get<ConnectionHealthStatusDTO[]>('/connections/health', { signal })).data
+  },
+  /** Starts a check. Results in the health list are current once checked at or after the returned time. */
+  async checkHealth(connectionId?: string) {
+    return (await apiClient.post<{ checkedAfter: string }>('/connections/health/check', undefined, { params: { connectionId } })).data
   },
   async getUsage(signal?: AbortSignal) {
     return (await apiClient.get<StorageUsageDTO>('/connections/usage', { signal })).data

@@ -177,6 +177,11 @@ koonj:
       username: "${KOONJ_BASIC_AUTH_USERNAME:}"
       password: "${KOONJ_BASIC_AUTH_PASSWORD:}"
       role: "${KOONJ_BASIC_AUTH_ROLE:KOONJ_VIEWER}"
+  connections:
+    # When to check every active connection: a Spring cron expression, or "-" to check only when someone signs in.
+    check-cron: "${KOONJ_CONNECTION_CHECK_CRON:0 */5 * * * *}"
+    # Scan a source at sign-in when its last successful scan is older than this. 0 turns this off.
+    sync-after: ${KOONJ_CATALOG_SYNC_AFTER:24h}
   insights:
     # When to record stale data for the Insights trend and alerts: a Spring cron expression, or "-" to turn both off.
     snapshot-cron: "${KOONJ_INSIGHTS_SNAPSHOT_CRON:0 20 */6 * * *}"

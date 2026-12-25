@@ -42,6 +42,23 @@ it('reads storage status without invoking the manual write probe', async () => {
   expect(mock.history.post).toHaveLength(0)
 })
 
+it('starts a connection check and reads recorded health', async () => {
+  const status = { connectionId: 'local-id', name: 'NAS', state: 'OFFLINE', message: null, checkedAt: '2026-12-25T10:00:00Z',
+    offlineSince: '2026-12-25T10:00:00Z', emptySince: null, lastScanAt: null, scanning: false }
+  mock.onPost('/connections/health/check').reply(202, { checkedAfter: '2026-12-25T09:59:30Z' })
+  mock.onGet('/connections/health').reply(200, [status])
+  expect(await connectionService.checkHealth('local-id')).toEqual({ checkedAfter: '2026-12-25T09:59:30Z' })
+  expect(mock.history.post[0].params).toEqual({ connectionId: 'local-id' })
+  expect(await connectionService.getHealth()).toEqual([status])
+})
+
+it('clears the catalog of empty storage only when asked to', async () => {
+  mock.onPost('/catalog/scan/local-id').reply(202, job)
+  await catalogService.triggerScan('local-id')
+  await catalogService.triggerScan('local-id', true)
+  expect(mock.history.post.map(request => request.params)).toEqual([undefined, { acceptEmpty: true }])
+})
+
 it('reads insights with the filters the server expects', async () => {
   const totals = { fileCount: 2, sizeBytes: 7000 }
   const heatmap = { staleDays: 90, buckets: [{ minDays: 0, maxDays: null, temperature: 'HOT' }], rows: [{ key: 'VIDEO', label: 'Video', cells: [totals] }] }
@@ -78,7 +95,7 @@ it('archives an insight by filter without sending a file list', async () => {
 
 describe('catalog API', () => {
   it('queues all source scans with a single request and reads the already-scanning count', async () => {
-    const result = { jobs: [{ ...job, operation: 'SCAN' }], existingScanCount: 2 }
+    const result = { jobs: [{ ...job, operation: 'SCAN' }], existingScanCount: 2, unavailableCount: 1 }
     mock.onPost('/catalog/scan/sources').reply(202, result)
     expect(await catalogService.scanSources()).toEqual(result)
     expect(mock.history.post).toHaveLength(1)

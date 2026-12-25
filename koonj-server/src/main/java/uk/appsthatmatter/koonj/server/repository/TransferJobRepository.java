@@ -16,10 +16,16 @@ import java.util.Optional;
 import java.util.UUID;
 
 public interface TransferJobRepository extends JpaRepository<TransferJob, UUID> {
-    Page<TransferJob> findByProjectIdAndOwnerSubject(UUID projectId, String ownerSubject, Pageable page);
+    String VISIBLE = "(j.automatic = true or j.ownerSubject = :owner"
+            + " or (cast(:owner as string) is null and j.ownerSubject is null))";
+
+    /** Jobs the owner started, and the project's automatic scans. */
+    @Query("select j from TransferJob j where j.projectId = :projectId and " + VISIBLE)
+    Page<TransferJob> visible(UUID projectId, String owner, Pageable page);
     Optional<TransferJob> findByIdAndProjectId(UUID id, UUID projectId);
-    Optional<TransferJob> findByIdAndProjectIdAndOwnerSubject(UUID id, UUID projectId, String ownerSubject);
-    boolean existsByIdAndProjectIdAndOwnerSubject(UUID id, UUID projectId, String ownerSubject);
+
+    @Query("select j from TransferJob j where j.id = :id and j.projectId = :projectId and " + VISIBLE)
+    Optional<TransferJob> visible(UUID id, UUID projectId, String owner);
 
     Optional<TransferJob> findFirstByProjectIdAndInteractiveFileIdAndStatusInOrderByCreatedAtDesc(
             UUID projectId, UUID fileId, Collection<TransferJob.Status> statuses);
@@ -56,7 +62,37 @@ public interface TransferJobRepository extends JpaRepository<TransferJob, UUID> 
     boolean existsBySourceConnectionIdAndOperationAndStatusIn(UUID id, TransferJob.Operation operation,
                                                                Collection<TransferJob.Status> statuses);
 
-    List<TransferJob> findByStatusAndOwnerSubjectIsNull(TransferJob.Status status);
+    List<TransferJob> findByStatusAndOwnerSubjectIsNullAndAutomaticFalse(TransferJob.Status status);
+
+    interface ScanHistory {
+        UUID getConnectionId();
+        /** When the last successful scan finished, or {@code null}. */
+        Instant getCompletedAt();
+        /** When the last scan that succeeded, or that a user stopped, was requested. */
+        Instant getLastCreatedAt();
+    }
+
+    @Query("""
+            select j.sourceConnectionId as connectionId, max(j.createdAt) as lastCreatedAt,
+                max(case when j.status = uk.appsthatmatter.koonj.server.entity.TransferJob.Status.COMPLETED
+                    then j.completedAt end) as completedAt
+            from TransferJob j
+            where j.projectId = :projectId and j.operation = uk.appsthatmatter.koonj.server.entity.TransferJob.Operation.SCAN
+                and j.status in (uk.appsthatmatter.koonj.server.entity.TransferJob.Status.COMPLETED,
+                    uk.appsthatmatter.koonj.server.entity.TransferJob.Status.STOPPED)
+            group by j.sourceConnectionId
+            """)
+    List<ScanHistory> scanHistory(UUID projectId);
+
+    @Query("""
+            select distinct j.sourceConnectionId from TransferJob j
+            where j.projectId = :projectId and j.operation = uk.appsthatmatter.koonj.server.entity.TransferJob.Operation.SCAN
+                and j.status in (uk.appsthatmatter.koonj.server.entity.TransferJob.Status.PENDING,
+                    uk.appsthatmatter.koonj.server.entity.TransferJob.Status.RUNNING)
+            """)
+    List<UUID> activeScanSources(UUID projectId);
+
+    boolean existsBySourceConnectionIdAndAutomaticTrueAndCreatedAtAfter(UUID connectionId, Instant after);
 
     @Query("select j.id from TransferJob j where j.status in :statuses")
     List<UUID> idsWithStatus(Collection<TransferJob.Status> statuses);

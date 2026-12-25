@@ -1378,6 +1378,22 @@ up to 1,000 per job, largest first, with files whose last transfer failed at the
   1 TB, or the size you enter, that nobody has used for 180 days. It repeats weekly unless the rule sets a cooldown. It is
   checked when the trend is recorded.
 
+### Connection health and catalog sync
+
+Koonj checks every active connection when someone opens a project, and on the schedule in `KOONJ_CONNECTION_CHECK_CRON`.
+If storage is unreachable, users see a notification with **Fix connection** and **Re-scan**, depending on their permissions.
+
+- **Automatic scans.** Koonj scans a source again after its storage comes back, and at sign-in when its last successful
+  scan is older than `KOONJ_CATALOG_SYNC_AFTER`. A source has at most one automatic scan per hour. The first scan of a new
+  source is always started by a user. Everyone in the project who can view activity sees automatic scans, started by
+  **System**.
+- **Offline storage.** Koonj does not scan storage it cannot reach, and keeps its catalog.
+- **Empty storage.** A dropped mount often leaves an empty folder. If storage is empty but the catalog has entries for it,
+  Koonj keeps the catalog and asks. **Clear catalog** confirms that the storage really is empty. This does not detect a
+  mount that is only partly missing.
+- **Worker pools.** Koonj Server does not check mounts routed to another pool by `KOONJ_TRANSFER_MOUNT_POOLS`, because it
+  may not have them. Scan those manually.
+
 ### Browse and download connectors
 
 The [storage connector catalog](https://storage-connectors.appsthatmatter.uk) lists every signed bundle and
@@ -1549,6 +1565,8 @@ Point the worker at the same database as the API using `KOONJ_DB_URL`,
 | `KOONJ_LICENSE_GRACE_ENDS_AT` | empty | Optional UTC timestamp when the grace period ends |
 | `KOONJ_NOTIFICATION_LIMIT_CHECK_INTERVAL` | `1m` | Quota and license sampling interval |
 | `KOONJ_INSIGHTS_SNAPSHOT_CRON` | `0 20 */6 * * *` | When to record stale data for the Insights trend and alerts, as a Spring cron expression (second first). `-` turns both off. Compose turns it off in the transfer worker. |
+| `KOONJ_CONNECTION_CHECK_CRON` | `0 */5 * * * *` | When to check active storage connections, as a Spring cron expression. `-` checks only at sign-in. Compose turns it off in the transfer worker. |
+| `KOONJ_CATALOG_SYNC_AFTER` | `24h` | Age of the last successful scan after which a source is scanned at sign-in. `0` turns this off. |
 
 A quota value of zero disables that metric. The server reports usage and expiry
 from the limits and dates configured for the deployment. Rules default to an

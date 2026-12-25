@@ -68,6 +68,14 @@ public class TransferJob {
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(columnDefinition = "jsonb")
     private List<String> activePaths;
+    /** Started by Koonj to bring a catalog up to date. Everyone in the project can see and control it. */
+    @Column(nullable = false)
+    @ColumnDefault("false")
+    private boolean automatic;
+    /** A scan may clear the catalog when the storage lists nothing. */
+    @Column(nullable = false)
+    @ColumnDefault("false")
+    private boolean acceptEmpty;
     private UUID restartedFrom;
     private UUID restartedAs;
     @Column(nullable = false)

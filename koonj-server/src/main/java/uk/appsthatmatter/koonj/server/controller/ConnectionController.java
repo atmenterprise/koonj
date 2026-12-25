@@ -7,8 +7,13 @@ import jakarta.validation.Valid;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 import uk.appsthatmatter.koonj.server.dto.*;
+import uk.appsthatmatter.koonj.server.security.Permission;
+import uk.appsthatmatter.koonj.server.security.RolePermissions;
+import uk.appsthatmatter.koonj.server.service.CatalogSyncService;
+import uk.appsthatmatter.koonj.server.service.ConnectionHealthService;
 import uk.appsthatmatter.koonj.server.service.ConnectionService;
 
 import java.util.List;
@@ -19,8 +24,17 @@ import java.util.UUID;
 @RequestMapping("/api/v1/connections")
 public class ConnectionController {
     private final ConnectionService connections;
+    private final ConnectionHealthService health;
+    private final CatalogSyncService sync;
+    private final RolePermissions permissions;
 
-    public ConnectionController(ConnectionService connections) { this.connections = connections; }
+    public ConnectionController(ConnectionService connections, ConnectionHealthService health, CatalogSyncService sync,
+                                RolePermissions permissions) {
+        this.connections = connections;
+        this.health = health;
+        this.sync = sync;
+        this.permissions = permissions;
+    }
 
     @PostMapping({"", "/"})
     @ResponseStatus(HttpStatus.CREATED)
@@ -65,6 +79,27 @@ public class ConnectionController {
     @GetMapping("/locations")
     @PreAuthorize(PermissionRules.STORAGE_VIEW)
     public List<StorageLocationStatus> statusLocations() { return connections.statusLocations(); }
+
+    @GetMapping("/health")
+    @Operation(summary = "List the last known health of active connections", description = "Returns recorded results without contacting the storage.")
+    @PreAuthorize(PermissionRules.CONNECTION_HEALTH)
+    public ResponseEntity<List<ConnectionHealthStatus>> health(Authentication authentication) {
+        var statuses = health.statuses();
+        // Messages can name server paths.
+        if (!permissions.allows(authentication, Permission.STORAGE_VIEW)) {
+            statuses = statuses.stream().map(ConnectionHealthStatus::withoutMessage).toList();
+        }
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(statuses);
+    }
+
+    @PostMapping("/health/check")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    @Operation(summary = "Check active connections in the background", description = "Also queues scans of reachable sources whose catalog may be out of date. Read the results from the health list.")
+    @PreAuthorize(PermissionRules.CONNECTION_HEALTH)
+    public ConnectionCheckResponse checkHealth(@RequestParam(required = false) UUID connectionId) {
+        if (connectionId != null) connections.get(connectionId);
+        return new ConnectionCheckResponse(sync.checkInBackground(connectionId));
+    }
 
     @GetMapping("/usage")
     @PreAuthorize(PermissionRules.STORAGE_VIEW)
