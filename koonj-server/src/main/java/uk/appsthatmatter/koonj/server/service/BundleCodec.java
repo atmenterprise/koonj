@@ -12,7 +12,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.attribute.FileTime;
-import java.security.MessageDigest;
+import java.security.DigestInputStream;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
@@ -54,8 +54,7 @@ final class BundleCodec {
         private final Map<String, String> checksums = new LinkedHashMap<>();
         private int position;
         private Entry entry;
-        private InputStream content;
-        private MessageDigest digest;
+        private DigestInputStream content;
         private long read;
         private boolean finished;
 
@@ -99,8 +98,7 @@ final class BundleCodec {
                     return;
                 }
                 entry = entries.next();
-                content = opener.open(entry);
-                digest = FileTransferService.sha256();
+                content = new DigestInputStream(opener.open(entry), FileTransferService.sha256());
                 read = 0;
                 packer.begin(entry);
                 return;
@@ -109,13 +107,12 @@ final class BundleCodec {
             if (count >= 0) {
                 read += count;
                 if (read > entry.size()) throw changed();
-                digest.update(chunk, 0, count);
                 packer.write(chunk, count);
                 return;
             }
             if (read != entry.size()) throw changed();
             packer.end();
-            checksums.put(entry.name(), HexFormat.of().formatHex(digest.digest()));
+            checksums.put(entry.name(), HexFormat.of().formatHex(content.getMessageDigest().digest()));
             content.close();
             content = null;
             entry = null;
