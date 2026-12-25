@@ -19,6 +19,7 @@ public final class PermissionRules {
     public static final String CONNECTOR_ENABLE = CHECK + "CONNECTOR_ENABLE" + END;
 
     public static final String CATALOG_SCAN = CATALOG_OPERATE + " or " + STORAGE_MANAGE;
+    public static final String CONNECTION_HEALTH = CATALOG_VIEW + " or " + STORAGE_VIEW;
     public static final String POLICY_READ = CATALOG_VIEW + " or " + POLICY_MANAGE;
     public static final String ARCHIVE = TRANSFER_RUN + " and (#request.archiveMode().name() != 'PURGE' or " + TRANSFER_PURGE + ")";
     public static final String ARCHIVE_UNUSED = CATALOG_VIEW + " and " + ARCHIVE;

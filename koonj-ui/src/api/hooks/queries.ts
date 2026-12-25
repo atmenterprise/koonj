@@ -1,4 +1,4 @@
-import { keepPreviousData, queryOptions, useQuery } from '@tanstack/react-query'
+import { keepPreviousData, queryOptions, useQuery, useQueryClient } from '@tanstack/react-query'
 import { catalogTablePage, isActiveJob } from '../mappers'
 import { catalogService } from '../services/catalogService'
 import { connectionService } from '../services/connectionService'
@@ -6,10 +6,12 @@ import { connectorService } from '../services/connectorService'
 import { transferService } from '../services/transferService'
 import { insightsService } from '../services/insightsService'
 import { managementService } from '../services/managementService'
-import type { ArchivePreviewParams, CatalogParams, InsightFilesParams, InsightsParams, InsightsRows, PageResponse, TransferJobDTO } from '../types'
+import type { ArchivePreviewParams, CatalogParams, ConnectionHealthStatusDTO, InsightFilesParams, InsightsParams, InsightsRows, PageResponse, TransferJobDTO } from '../types'
 
 export const queryKeys = {
   connections: ['connections'] as const,
+  connectionHealth: ['connection-health'] as const,
+  connectionCheck: ['connection-check'] as const,
   catalogLocations: ['catalog', 'locations'] as const,
   activeArchives: ['catalog', 'active-archives'] as const,
   files: ['catalog', 'files'] as const,
@@ -51,6 +53,27 @@ export function connectionStatusOptions(id: string, active: boolean) {
     refetchOnMount: 'always', refetchOnWindowFocus: false, retry: false,
     meta: { inlineError: true },
   })
+}
+
+/** Asks the server to check the connections, once each time the project is opened. */
+export function useConnectionCheck(enabled = true) {
+  return useQuery({ queryKey: queryKeys.connectionCheck, enabled, staleTime: Infinity, gcTime: Infinity,
+    refetchOnReconnect: false, meta: { inlineError: true }, queryFn: () => connectionService.checkHealth() })
+}
+
+/** Polls quickly while a check or scan is likely to change the result, and often enough to notice a recovery. */
+export function healthPollingInterval(statuses: ConnectionHealthStatusDTO[] | undefined, checkStarted: number, now = Date.now()) {
+  if (now - checkStarted < 30_000) return 3000
+  if (statuses?.some(status => status.scanning)) return 5000
+  return statuses?.some(status => status.state === 'OFFLINE' || status.state === 'EMPTY') ? 15_000 : 60_000
+}
+
+export function useConnectionHealth(enabled = true) {
+  const client = useQueryClient()
+  return useQuery({ queryKey: queryKeys.connectionHealth, enabled, meta: { inlineError: true },
+    queryFn: ({ signal }) => connectionService.getHealth(signal),
+    refetchInterval: query => healthPollingInterval(query.state.data,
+      client.getQueryState(queryKeys.connectionCheck)?.dataUpdatedAt ?? 0) })
 }
 
 export function useStorageUsage() {

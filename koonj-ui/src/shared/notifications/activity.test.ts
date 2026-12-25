@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError } from '../../api/client'
 import type { TransferJobDTO } from '../../api/types'
-import { errorDetail, reconcileJobs, type ActivityNotice } from './activity'
+import { addNotice, errorDetail, reconcileJobs, type ActivityNotice } from './activity'
 
 const notice: ActivityNotice = { id: 1, tone: 'info', title: 'Archive started', jobId: 'current-job', pending: true }
 const job: TransferJobDTO = {
@@ -42,5 +42,18 @@ describe('activity notifications', () => {
   it('ignores jobs the user did not start in this session', () => {
     const active = [notice]
     expect(reconcileJobs(active, [{ ...job, id: 'another-job', status: 'FAILED' }])).toBe(active)
+  })
+
+  it('updates an ongoing condition in place and does not repeat it once dismissed', () => {
+    const offline = { key: 'connection:nas', tone: 'error', title: 'NAS is not reachable', persistent: true } as const
+    const shown = addNotice([notice], 2, offline)
+    expect(shown).toHaveLength(2)
+    const dismissed = shown.map(item => ({ ...item, dismissed: true, read: true }))
+    const repeated = addNotice(dismissed, 3, { ...offline, detail: 'Timed out' })
+    expect(repeated[1]).toMatchObject({ id: 2, detail: 'Timed out', dismissed: true, read: true })
+    const recovered = addNotice(repeated, 4, { key: offline.key, tone: 'success', title: 'NAS is back online' })
+    expect(recovered).toHaveLength(2)
+    expect(recovered[1]).toMatchObject({ id: 2, dismissed: false, read: false })
+    expect(recovered[1].persistent).toBeUndefined()
   })
 })

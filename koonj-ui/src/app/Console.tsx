@@ -23,6 +23,7 @@ const SettingsPage = lazy(() => import('../modules/settings/SettingsPage'))
 const BillingPage = lazy(() => import('../modules/billing/BillingPage'))
 const SupportPage = lazy(() => import('../modules/support/SupportPage'))
 
+import { ConnectionHealthWatcher } from '../modules/storage/ConnectionHealthWatcher'
 import { ProjectSettings } from '../modules/admin/ProjectSettings'
 
 const pages = [
@@ -204,7 +205,7 @@ export default function Console({ project, projects, onProjectSwitch, refreshMem
             <AdminPage section={params.get('section')} navigate={navigate} />
           </Suspense>
           : page.path === '/management' ? <Suspense fallback={<LoadingRows label="Loading management" />}>
-            <ManagementPage section={params.get('section')} navigate={navigate} />
+            <ManagementPage section={params.get('section')} edit={params.get('edit')} navigate={navigate} />
           </Suspense>
           : page.path === '/insights' ? <Suspense fallback={<LoadingRows label="Loading insights" />}>
             <InsightsPage query={query ?? ''} navigate={navigate} />
@@ -226,6 +227,7 @@ export default function Console({ project, projects, onProjectSwitch, refreshMem
             canEnableConnectors={can('CONNECTOR_ENABLE')} project={project} refreshMemberships={refreshMemberships} />}
       </main>
     </div>
+    <ConnectionHealthWatcher navigate={navigate} />
     <NotificationPopup navigate={canViewActivity ? navigate : undefined} />
   </div></TooltipProvider>
 }

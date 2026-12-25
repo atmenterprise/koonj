@@ -95,7 +95,7 @@ function TemperaturePolicies() {
   return <TemperatureEditor policy={policy.data} />
 }
 
-export default function ManagementPage({ section, navigate }: { section: string | null; navigate: Navigate }) {
+export default function ManagementPage({ section, edit, navigate }: { section: string | null; edit: string | null; navigate: Navigate }) {
   const { can } = usePermissions()
   const storage = can('STORAGE_MANAGE')
   const editPolicies = can('POLICY_MANAGE')
@@ -112,7 +112,7 @@ export default function ManagementPage({ section, navigate }: { section: string 
         <TemperaturePolicies />
       </> : storage && <>
         <SectionHeading title="Storage connections" description="Local, SMB/NAS and S3-compatible locations that Koonj scans, archives to and recalls from." />
-        <StorageConnectionsPage navigate={navigate} />
+        <StorageConnectionsPage edit={edit} navigate={navigate} />
       </>}
     </SectionLayout>
   </>

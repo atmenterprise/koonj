@@ -13,7 +13,7 @@ export const notificationPresentation = {
 function Notice({ notice, dismiss, navigate }: {
   notice: ActivityNotice; dismiss: (id: number) => void; navigate?: (path: string) => void
 }) {
-  const { id, tone, title, detail, jobId } = notice
+  const { id, tone, title, detail, jobId, actions } = notice
   const { label, icon, tile } = notificationPresentation[tone]
 
   return <article className={`activity-notice activity-notice-${tone}`} data-tone={tone}>
@@ -25,6 +25,8 @@ function Notice({ notice, dismiss, navigate }: {
     </div>
     <Button className="icon-button" variant="quiet" icon="close" aria-label={`Dismiss notification: ${title}`}
       onClick={() => dismiss(id)} />
+    {!!actions?.length && <div className="activity-notice-actions">{actions.map(action =>
+      <Button key={action.label} size="sm" onClick={() => { if (!action.keepOpen) dismiss(id); action.run() }}>{action.label}</Button>)}</div>}
     {jobId && navigate && <Button variant="quiet" className="activity-notice-link" onClick={() => {
       dismiss(id)
       navigate('/activities?' + new URLSearchParams({ job: jobId }))
@@ -59,7 +61,7 @@ export function NotificationPopup({ navigate }: { navigate?: (path: string) => v
   }, [show, container])
 
   return <>
-    {visible.map(notice => <PopupTimeout key={notice.id} notice={notice} dismiss={dismiss} />)}
+    {visible.filter(notice => !notice.persistent).map(notice => <PopupTimeout key={notice.id} notice={notice} dismiss={dismiss} />)}
     {createPortal(<div className="activity-notifications" ref={ref} popover="manual"
       role="region" aria-label="Activity notifications" hidden={!show}>
       {visible.map(notice => <Notice key={notice.id} notice={notice} dismiss={dismiss} navigate={navigate} />)}

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { useCatalogLocations, useCatalogSnapshot, useStorageLocations, useStorageUsage, useTransferJobs } from '../../api/hooks/queries'
+import { useCatalogLocations, useConnectionHealth, useCatalogSnapshot, useStorageLocations, useStorageUsage, useTransferJobs } from '../../api/hooks/queries'
 import { dashboardSummary, isActiveJob, isObjectStorage, operationLabels, connectorLabel } from '../../api/mappers'
 import { mcpService } from '../../api/services/mcpService'
 import type { TransferJobDTO } from '../../api/types'
@@ -13,6 +13,7 @@ import { JobStatusBadge, LoadingRows, type Navigate } from '../../shared/ui/feed
 import { Card, EmptyState, PageHeader, StatStrip, StatusDot, linkHandler, toneSoft } from '../../shared/ui/layout'
 import { Button, Icon, Progress, bytes, count, date, percent, relativeTime, time, type IconName } from '../../shared/ui/primitives'
 import { useCatalogFavorites } from '../catalog/catalogFavorites'
+import { connectionBadge } from '../storage/connectionHealth'
 import { summarizeUsage } from '../storage/storageUsage'
 import { QuickAccess } from './QuickAccess'
 import { StaleDataCard } from './StaleDataCard'
@@ -65,6 +66,8 @@ function ActivityFeed({ jobs, nameOf, navigate }: { jobs: TransferJobDTO[]; name
 function StorageLocations({ navigate }: { navigate: Navigate }) {
   const locations = useStorageLocations()
   const usage = useStorageUsage()
+  const health = useConnectionHealth()
+  const states = new Map(health.data?.map(status => [status.connectionId, status.state]))
   const summary = locations.data && usage.data ? summarizeUsage(locations.data, usage.data) : undefined
   const total = summary ? summary.mounted.sizeBytes + summary.object.sizeBytes : 0
   const failure = locations.error ?? usage.error
@@ -93,6 +96,7 @@ function StorageLocations({ navigate }: { navigate: Navigate }) {
       {locations.data!.length ? <ul className="divide-y divide-divider border-t border-border">{locations.data!.slice(0, 5).map(location => {
         const stored = summary.locations.get(location.id)?.stored
         const href = '/explorer?' + new URLSearchParams({ endpoint: location.id })
+        const badge = connectionBadge(location.active, states.get(location.id))
         return <li key={location.id}>
           <a href={href} onClick={linkHandler(href, navigate)} className="flex items-center gap-3 px-5 py-2.5 transition-colors hover:bg-surface-muted">
             <Icon name={isObjectStorage(location) ? 'cloud' : 'drive'} size={15} className="text-muted-foreground" />
@@ -101,9 +105,9 @@ function StorageLocations({ navigate }: { navigate: Navigate }) {
               <span className="truncate text-xs text-muted-foreground">{connectorLabel(location)}</span>
             </span>
             <span className="text-xs text-muted-foreground tabular-nums">{stored ? bytes(stored.sizeBytes) : '—'}</span>
-            <Tooltip content={location.active ? 'Active' : 'Inactive'} side="top">
-              <span className="grid size-4 place-items-center"><StatusDot tone={location.active ? 'green' : 'neutral'} />
-                <span className="sr-only">{location.active ? 'Active' : 'Inactive'}</span></span>
+            <Tooltip content={badge.label} side="top">
+              <span className="grid size-4 place-items-center"><StatusDot tone={badge.tone} />
+                <span className="sr-only">{badge.label}</span></span>
             </Tooltip>
           </a>
         </li>

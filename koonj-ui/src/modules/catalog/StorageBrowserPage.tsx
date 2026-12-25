@@ -1,8 +1,9 @@
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type MouseEvent } from 'react'
 import { columnVisibilityFeature, createColumnHelper, flexRender, tableFeatures, useTable, type ColumnVisibilityState } from '@tanstack/react-table'
+import { ConnectionProblemBanner } from '../storage/ConnectionHealthWatcher'
 import { useScanMutation } from '../../api/hooks/mutations'
-import { useActiveArchives, useCatalogSnapshot, useCatalogLocations, useTemperaturePolicy, useTransferJobs } from '../../api/hooks/queries'
+import { useConnectionHealth, useActiveArchives, useCatalogSnapshot, useCatalogLocations, useTemperaturePolicy, useTransferJobs } from '../../api/hooks/queries'
 import { connectorLabel, folderTree, isActiveJob, isObjectStorage, isPacked, compressionLabels, fileStateLabel, type FolderNode } from '../../api/mappers'
 import type { CatalogMetadataTarget, ConnectorRef, FileMetadataDTO } from '../../api/types'
 import { usePermissions } from '../../auth/WorkspacePermissions'
@@ -151,6 +152,7 @@ export default function StorageBrowserPage({ initialConnection, initialEntry, in
   }>()
   const selectedEndpoint = endpoints.find(item => item.id === endpointId) ?? endpoints[0]
   const scan = useScanMutation()
+  const health = useConnectionHealth()
   const jobs = useTransferJobs(can('ACTIVITY_VIEW'))
   const scanJob = jobs.data?.find(job => job.operation === 'SCAN' && job.sourceConnectionId === selectedEndpoint?.id
     && (isActiveJob(job) || job.status === 'PAUSED'))
@@ -602,6 +604,7 @@ export default function StorageBrowserPage({ initialConnection, initialEntry, in
             resize(width + (event.key === 'ArrowLeft' ? -12 : 12))
           }} />
         <section className="catalog-main" aria-label="Catalog contents">
+          <ConnectionProblemBanner status={health.data?.find(status => status.connectionId === selectedEndpoint.id)} navigate={navigate} />
           <header className="catalog-toolbar">
             <div className="flex min-w-0 items-center gap-2">
               <Tooltip content="Up one folder" side="bottom" disabled={!folder}>

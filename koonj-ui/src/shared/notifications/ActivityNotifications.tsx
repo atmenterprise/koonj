@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { TransferJobDTO } from '../../api/types'
-import { errorDetail, jobMessage, reconcileJobs, type ActivityMessage, type ActivityNotice } from './activity'
+import { addNotice, errorDetail, jobMessage, reconcileJobs, type ActivityMessage, type ActivityNotice } from './activity'
 
 interface ActivityOptions<T> {
   started: string
@@ -12,6 +12,8 @@ interface NotificationContextValue {
   notices: ActivityNotice[]
   dialog: HTMLDialogElement | undefined
   notify: (message: ActivityMessage) => void
+  /** Removes the notification of a condition that no longer applies. */
+  retract: (key: string) => void
   dismiss: (id: number) => void
   markRead: (id: number, showPopup?: boolean) => void
   registerDialog: (dialog: HTMLDialogElement) => () => void
@@ -43,7 +45,11 @@ export function ActivityNotifications({ children }: { children: ReactNode }) {
 
   const notify = useCallback((message: ActivityMessage) => {
     const id = ++nextId.current
-    setNotices(previous => [...previous, { id, ...message, pending: false }])
+    setNotices(previous => addNotice(previous, id, message))
+  }, [])
+
+  const retract = useCallback((key: string) => {
+    setNotices(previous => previous.some(notice => notice.key === key) ? previous.filter(notice => notice.key !== key) : previous)
   }, [])
 
   const syncJobs = useCallback((jobs: TransferJobDTO[]) => {
@@ -73,8 +79,8 @@ export function ActivityNotifications({ children }: { children: ReactNode }) {
   const runJob = useCallback((name: string, action: () => Promise<TransferJobDTO>) =>
     run({ started: name + ' started', failed: name + ' could not start', complete: jobMessage }, action), [run])
 
-  const value = useMemo(() => ({ notices, dialog: dialogs.at(-1), notify, dismiss, markRead, registerDialog, syncJobs, run, runJob }),
-    [notices, dialogs, notify, dismiss, markRead, registerDialog, syncJobs, run, runJob])
+  const value = useMemo(() => ({ notices, dialog: dialogs.at(-1), notify, retract, dismiss, markRead, registerDialog, syncJobs, run, runJob }),
+    [notices, dialogs, notify, retract, dismiss, markRead, registerDialog, syncJobs, run, runJob])
 
   return <NotificationContext.Provider value={value}>{children}</NotificationContext.Provider>
 }

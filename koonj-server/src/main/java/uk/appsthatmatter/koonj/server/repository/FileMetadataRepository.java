@@ -32,6 +32,7 @@ public interface FileMetadataRepository extends JpaRepository<FileMetadata, UUID
     @Query("select f from FileMetadata f where f.connection.id = :connectionId and f.relativePath like :pattern escape '!'")
     List<FileMetadata> below(UUID connectionId, String pattern);
 
+    boolean existsByConnectionIdAndStorageStateNot(UUID connectionId, StorageState state);
     boolean existsByConnectionIdOrTargetConnectionId(UUID connectionId, UUID targetId);
 
     @Query("""

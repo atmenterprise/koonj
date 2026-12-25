@@ -221,6 +221,11 @@ final class TransferReservations {
         }
     }
 
+    /** Whether the default worker pool, which shares this server's mounts, handles a mounted path. */
+    boolean inDefaultPool(String root) {
+        return "default".equals(pool(StoragePaths.trimTrailingSlashes(root)));
+    }
+
     private String pool(String root) {
         return mountPools.entrySet().stream()
                 .filter(entry -> root.equals(entry.getKey()) || root.startsWith(entry.getKey() + "/"))

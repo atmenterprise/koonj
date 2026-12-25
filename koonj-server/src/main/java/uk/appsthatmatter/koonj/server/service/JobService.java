@@ -113,6 +113,10 @@ public class JobService {
                 List.of(Status.PENDING, Status.RUNNING, Status.PAUSING, Status.PAUSED, Status.STOPPING));
     }
 
+    boolean scannedAutomaticallySince(UUID sourceId, Instant since) {
+        return jobs.existsBySourceConnectionIdAndAutomaticTrueAndCreatedAtAfter(sourceId, since);
+    }
+
     public TransferJob create(Operation operation, UUID source, UUID target, List<String> paths,
                               ArchiveMode archiveMode, boolean deleteFromTarget) {
         return create(operation, source, target, paths, archiveMode, deleteFromTarget, BACKGROUND);
@@ -132,16 +136,41 @@ public class JobService {
         job.setArchiveMode(archiveMode);
         job.setDeleteFromTarget(deleteFromTarget);
         job.setOperation(operation);
-        job.setTriggeredBy(Objects.requireNonNullElse(JobActor.current(), "System"));
-        job.setTriggeredByName(JobActor.displayName());
-        job.setOwnerSubject(JobActor.subject());
-        job.setOwnerEmail(JobActor.verifiedEmail());
+        setActor(job);
         job.setSourceConnectionId(source);
         job.setTargetConnectionId(target);
         job.setRequestedPaths(paths);
         job.setPlan(plan);
         if (plan != null) job.setInteractiveFileId(plan.interactiveFileId());
         job.setRestartedFrom(restartedFrom);
+        return submit(job);
+    }
+
+    /** Queues a scan. An automatic one belongs to the project rather than to whoever happened to be signed in. */
+    TransferJob createScan(UUID source, boolean automatic, boolean acceptEmpty) {
+        TransferJob job = new TransferJob();
+        job.setProjectId(ProjectScope.id());
+        job.setPriority(BACKGROUND);
+        job.setOperation(Operation.SCAN);
+        job.setSourceConnectionId(source);
+        job.setAutomatic(automatic);
+        job.setAcceptEmpty(acceptEmpty);
+        if (automatic) {
+            job.setTriggeredBy("System");
+        } else {
+            setActor(job);
+        }
+        return submit(job);
+    }
+
+    private static void setActor(TransferJob job) {
+        job.setTriggeredBy(Objects.requireNonNullElse(JobActor.current(), "System"));
+        job.setTriggeredByName(JobActor.displayName());
+        job.setOwnerSubject(JobActor.subject());
+        job.setOwnerEmail(JobActor.verifiedEmail());
+    }
+
+    private TransferJob submit(TransferJob job) {
         return transaction.execute(status -> {
             TransferJob saved = jobs.saveAndFlush(job);
             reservations.acquire(saved);
@@ -155,7 +184,7 @@ public class JobService {
         return transaction.execute(transactionStatus -> {
             TransferJob job = locked(id);
             ProjectScope.require(job.getProjectId(), "Transfer job was not found");
-            if (!Objects.equals(job.getOwnerSubject(), JobActor.subject())) throw missingJob();
+            if (!job.isAutomatic() && !Objects.equals(job.getOwnerSubject(), JobActor.subject())) throw missingJob();
             if (job.getOperation() != Operation.SCAN && job.getPlan() == null) throw conflict("This job has no saved execution plan");
             if (action.startsWork() && job.getOperation() == Operation.ARCHIVE
                     && job.getArchiveMode() == ArchiveMode.PURGE && !canPurge) {
@@ -385,12 +414,12 @@ public class JobService {
     }
 
     public JobResponse get(UUID id) {
-        return JobResponse.from(jobs.findByIdAndProjectIdAndOwnerSubject(id, ProjectScope.id(), JobActor.subject())
+        return JobResponse.from(jobs.visible(id, ProjectScope.id(), JobActor.subject())
                 .orElseThrow(JobService::missingJob));
     }
 
     public PageResponse<JobResponse> list(Pageable pageable) {
-        return PageResponse.from(jobs.findByProjectIdAndOwnerSubject(ProjectScope.id(), JobActor.subject(), pageable).map(JobResponse::from));
+        return PageResponse.from(jobs.visible(ProjectScope.id(), JobActor.subject(), pageable).map(JobResponse::from));
     }
 
     public PageResponse<JobEventResponse> events(UUID jobId, boolean errorsOnly, Pageable page) {
@@ -408,7 +437,7 @@ public class JobService {
     }
 
     private void requireJob(UUID jobId) {
-        if (!jobs.existsByIdAndProjectIdAndOwnerSubject(jobId, ProjectScope.id(), JobActor.subject())) throw missingJob();
+        if (jobs.visible(jobId, ProjectScope.id(), JobActor.subject()).isEmpty()) throw missingJob();
     }
 
     private static ResponseStatusException missingJob() {
