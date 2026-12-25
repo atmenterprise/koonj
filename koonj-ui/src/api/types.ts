@@ -393,7 +393,88 @@ export interface TransferJobDTO {
   controllable?: boolean
   restartedFrom?: string | null
   restartedAs?: string | null
+  /** The automation policy run that created the job. */
+  policyRunId?: string | null
 }
+
+export type PolicyEvent = 'STARTED' | 'SUCCEEDED' | 'FAILED' | 'NO_MATCHES'
+/** What a policy does to which files. A recall reads from the archive in `sourceConnectionId`. */
+export interface PolicyDefinition {
+  operation: Exclude<TransferOperation, 'SCAN'>
+  sourceConnectionId: string
+  targetConnectionId: string
+  folder: string | null
+  categories: FileCategory[]
+  minBytes: number | null
+  maxBytes: number | null
+  /** Days since a file was used, or for a recall since it was archived. */
+  minAgeDays: number | null
+  maxAgeDays: number | null
+  basis: FileActivity
+  archiveMode: ArchiveMode
+  storageClass: string | null
+  scanFirst: boolean
+  /** Limits of one run, or null for none. */
+  maxFiles: number | null
+  maxTransferBytes: number | null
+  channelIds: string[]
+  notifyOn: PolicyEvent[]
+}
+export interface PolicyScheduleSettings {
+  /** A Spring cron expression, second first. */
+  cron: string
+  zone: string
+}
+export interface PolicyRequest extends PolicyScheduleSettings {
+  name: string
+  enabled: boolean
+  definition: PolicyDefinition
+}
+export type PolicyRunState = 'SCANNING' | 'WAITING' | 'RUNNING' | 'COMPLETED' | 'PARTIAL_FAILURE' | 'FAILED' | 'STOPPED' | 'NO_MATCHES' | 'SKIPPED'
+export interface PolicyRunDTO {
+  id: string
+  policyId: string
+  policyName: string
+  definition: PolicyDefinition
+  trigger: 'SCHEDULE' | 'MANUAL'
+  state: PolicyRunState
+  scheduledFor: string | null
+  triggeredBy: string | null
+  currentJobId: string | null
+  /** Null until the files have been counted. */
+  matchedFiles: number | null
+  matchedBytes: number | null
+  batches: number
+  succeededFiles: number
+  failedFiles: number
+  skippedFiles: number
+  transferredBytes: number
+  reason: string | null
+  createdAt: string
+  completedAt: string | null
+}
+export interface PolicyDTO extends PolicyRequest {
+  id: string
+  nextRunAt: string | null
+  owner: string | null
+  createdAt: string
+  updatedAt: string
+  lastRun: PolicyRunDTO | null
+}
+export interface PolicyRunDetailsDTO { run: PolicyRunDTO; jobs: TransferJobDTO[] }
+export interface PolicyPreviewDTO {
+  matching: InsightTotals
+  /** The most that one run can transfer within its limits. */
+  mostPerRun: InsightTotals
+  firstBatch: InsightTotals
+  /** Files left out because the destination holds their path for another source. */
+  blocked: InsightTotals
+  samples: { path: string; sizeBytes: number }[]
+  nextRuns: string[]
+  lastScannedAt: string | null
+  accessTimes: AccessTimesDTO | null
+}
+export interface PolicyChannelDTO { id: string; name: string; type: 'WEBHOOK' | 'SLACK' | 'TEAMS' | 'EMAIL'; enabled: boolean }
 
 export interface JobEventDTO {
   id: number

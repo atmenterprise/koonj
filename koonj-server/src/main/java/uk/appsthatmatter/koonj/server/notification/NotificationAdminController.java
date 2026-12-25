@@ -18,6 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 import uk.appsthatmatter.koonj.server.dto.PageResponse;
+import uk.appsthatmatter.koonj.server.repository.AutomationPolicyRepository;
 import uk.appsthatmatter.koonj.server.security.JobActor;
 
 import java.net.URI;
@@ -38,13 +39,16 @@ class NotificationAdminController {
     private final NotificationRuleRepository rules;
     private final NotificationDeliveryRepository deliveries;
     private final NotificationOutboxWriter outbox;
+    private final AutomationPolicyRepository policies;
 
     NotificationAdminController(NotificationChannelRepository channels, NotificationRuleRepository rules,
-                                NotificationDeliveryRepository deliveries, NotificationOutboxWriter outbox) {
+                                NotificationDeliveryRepository deliveries, NotificationOutboxWriter outbox,
+                                AutomationPolicyRepository policies) {
         this.channels = channels;
         this.rules = rules;
         this.deliveries = deliveries;
         this.outbox = outbox;
+        this.policies = policies;
     }
 
     record ChannelSettings(@NotBlank @Size(max = 120) String name, @NotNull NotificationChannel.Type type,
@@ -126,6 +130,11 @@ class NotificationAdminController {
             rule.setChannelIds(remaining);
             if (remaining.isEmpty()) rule.setEnabled(false);
         }
+        for (var candidate : policies.findAll(Sort.by("id"))) {
+            if (!candidate.getDefinition().channelIds().contains(id)) continue;
+            policies.lock(candidate.getId(), candidate.getProjectId())
+                    .ifPresent(policy -> policy.setDefinition(policy.getDefinition().withoutChannel(id)));
+        }
         channels.delete(channel);
     }
 
@@ -180,6 +189,9 @@ class NotificationAdminController {
     }
 
     private NotificationRule saveRule(NotificationRule rule, RuleSettings input) {
+        if (input.eventType() == NotificationEvent.Type.POLICY_RUN) {
+            throw new IllegalArgumentException("Choose the channels for policy runs in each policy");
+        }
         var ids = input.channelIds().stream().distinct().toList();
         if (channels.findAllById(ids).size() != ids.size()) throw new IllegalArgumentException("Select existing channels");
         rule.setEventType(input.eventType());

@@ -8,6 +8,7 @@ import uk.appsthatmatter.koonj.notification.*;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.TreeSet;
 import java.util.UUID;
 
 @Service
@@ -42,6 +43,9 @@ class NotificationRouter {
         var event = row.getEvent();
         if (row.getTestChannelId() != null) {
             channels.findById(row.getTestChannelId()).ifPresent(channel -> createDeliveries(channel, null, event, "test", true));
+        } else if (row.getChannelIds() != null) {
+            channels.findAllById(row.getChannelIds()).stream().filter(NotificationChannel::isEnabled)
+                    .forEach(channel -> createDirectDeliveries(channel, event));
         } else {
             rules.findByEventTypeAndEnabledTrue(event.type()).stream().map(NotificationRule::getId).sorted()
                     .forEach(id -> routeRule(id, event));
@@ -73,8 +77,20 @@ class NotificationRouter {
             case TRANSFER_FAILED -> "FAILED".equals(event.details().get("status")) || event.number("failed") >= threshold.failures();
             case QUOTA_THRESHOLD -> event.number("usage") * 100.0 / event.number("limit") >= threshold.percent();
             case LICENSE_ALERT -> !"EXPIRING".equals(event.details().get("state")) || event.number("daysRemaining") <= threshold.days();
+            case POLICY_RUN -> false;
             case STALE_DATA -> threshold.matchesStale(event.number("staleBytes"));
         };
+    }
+
+    /** Emails both the person behind the event and the channel's own recipients. */
+    private void createDirectDeliveries(NotificationChannel channel, NotificationEvent event) {
+        var recipients = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        if (channel.getType() == NotificationChannel.Type.EMAIL) {
+            if (event.actorId() != null && EmailAddress.valid(event.actorEmail())) recipients.add(event.actorEmail());
+            if (channel.getConfig().adminRecipients() != null) recipients.addAll(channel.getConfig().adminRecipients());
+        }
+        if (recipients.isEmpty()) record(channel, null, event, event.key(), false, null);
+        else recipients.forEach(recipient -> record(channel, null, event, event.key(), false, recipient));
     }
 
     private void createDeliveries(NotificationChannel channel, UUID ruleId, NotificationEvent event, String key, boolean test) {

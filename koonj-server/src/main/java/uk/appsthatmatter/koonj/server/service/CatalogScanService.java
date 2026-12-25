@@ -125,6 +125,17 @@ public class CatalogScanService {
         }
     }
 
+    /** Queues a scan for a policy. The caller executes it once its own transaction has committed. */
+    TransferJob createForPolicy(UUID id, JobService.PolicyOrigin origin) {
+        return transaction.execute(status -> {
+            StorageConnection connection = storage.findByIdForUpdate(id, ProjectScope.id()).orElseThrow(() ->
+                    new ResponseStatusException(HttpStatus.NOT_FOUND, "Storage connection was not found"));
+            if (!connection.isActive()) throw new IllegalArgumentException("Storage connection is inactive");
+            if (jobs.hasActiveScan(id)) throw new ResponseStatusException(HttpStatus.CONFLICT, "Another scan of the source is running");
+            return jobs.createForPolicy(origin, TransferJob.Operation.SCAN, id, null, List.of(), ArchiveMode.COPY, null);
+        });
+    }
+
     public void execute(TransferJob job) {
         if (!jobs.distributed()) jobs.execute(job, this::scan);
     }

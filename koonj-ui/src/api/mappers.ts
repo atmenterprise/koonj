@@ -1,6 +1,6 @@
 import { bytes } from '../shared/format'
 import type { Compression, ConnectorRef, DashboardSummaryDTO, FileMetadataDTO, JobStatus, PaginatedFileResponse,
-  StorageState, TransferJobDTO } from './types'
+  StorageState, TransferJobDTO, PolicyRunDTO, PolicyRunState } from './types'
 
 const mountedConnectors = new Set(['local', 'smb'])
 
@@ -44,6 +44,12 @@ export const jobLabels: Record<JobStatus, string> = {
   PENDING: 'Pending', RUNNING: 'Running', PAUSING: 'Pausing', PAUSED: 'Paused', STOPPING: 'Stopping',
   STOPPED: 'Stopped', COMPLETED: 'Completed', PARTIAL_FAILURE: 'Partial failure', FAILED: 'Failed',
 }
+
+export const policyRunLabels: Record<PolicyRunState, string> = {
+  SCANNING: 'Scanning', WAITING: 'Waiting', RUNNING: 'Running', COMPLETED: 'Completed', PARTIAL_FAILURE: 'Partial failure',
+  FAILED: 'Failed', STOPPED: 'Stopped', NO_MATCHES: 'Nothing matched', SKIPPED: 'Skipped',
+}
+export const isActiveRun = (run?: Pick<PolicyRunDTO, 'state'> | null) => !!run && ['SCANNING', 'WAITING', 'RUNNING'].includes(run.state)
 
 export const operationLabels = { ARCHIVE: 'Archive', RECALL: 'Recall', SCAN: 'Scan' } as const
 

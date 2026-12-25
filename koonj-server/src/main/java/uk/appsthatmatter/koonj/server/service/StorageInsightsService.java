@@ -1,6 +1,8 @@
 package uk.appsthatmatter.koonj.server.service;
 
 import jakarta.persistence.EntityManager;
+import jakarta.persistence.criteria.CriteriaBuilder;
+import jakarta.persistence.criteria.Expression;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
@@ -284,16 +286,16 @@ public class StorageInsightsService {
                             file.getSizeBytes(), file.getLastModifiedAt(), file.getLastAccessedAt());
                 }
                 csv.flush();
-                if (!batch.isEmpty()) next = matches.and(listedAfter(batch.getLast()));
+                if (!batch.isEmpty()) next = matches.and(listedAfter(batch.getLast().getSizeBytes(), batch.getLast().getId()));
             } while (batch.size() == EXPORT_BATCH);
         };
     }
 
-    private static Specification<FileMetadata> listedAfter(FileMetadata last) {
+    static Specification<FileMetadata> listedAfter(long lastSize, UUID lastId) {
         return (root, query, cb) -> {
             var size = root.<Long>get("sizeBytes");
-            return cb.or(cb.lessThan(size, last.getSizeBytes()),
-                    cb.and(cb.equal(size, last.getSizeBytes()), cb.greaterThan(root.<UUID>get("id"), last.getId())));
+            return cb.or(cb.lessThan(size, lastSize),
+                    cb.and(cb.equal(size, lastSize), cb.greaterThan(root.<UUID>get("id"), lastId)));
         };
     }
 
@@ -362,7 +364,7 @@ public class StorageInsightsService {
         return rows;
     }
 
-    private Specification<FileMetadata> matching(FileFilter filter, Instant now) {
+    Specification<FileMetadata> matching(FileFilter filter, Instant now) {
         UUID projectId = ProjectScope.id();
         if (filter.connectionId() != null) connections.get(filter.connectionId());
         Specification<FileMetadata> matches = (root, query, cb) -> {
@@ -379,9 +381,7 @@ public class StorageInsightsService {
             matches = matches.and((root, query, cb) -> cb.like(root.get("relativePath"), below, '!'));
         }
         if (filter.category() != null) {
-            matches = matches.and((root, query, cb) -> filter.category() == FileCategory.OTHER
-                    ? cb.or(cb.isNull(root.get("extension")), cb.not(root.get("extension").in(FileCategory.knownExtensions())))
-                    : root.get("extension").in(filter.category().extensions()));
+            matches = matches.and((root, query, cb) -> inCategory(filter.category(), root.get("extension"), cb));
         }
         if (filter.sizeBand() != null) {
             matches = matches.and((root, query, cb) -> cb.and(
@@ -395,6 +395,12 @@ public class StorageInsightsService {
             matches = matches.and(filter.basis().after(now.minus(filter.maxAgeDays(), ChronoUnit.DAYS)));
         }
         return matches;
+    }
+
+    static jakarta.persistence.criteria.Predicate inCategory(FileCategory category, Expression<String> extension, CriteriaBuilder cb) {
+        return category == FileCategory.OTHER
+                ? cb.or(cb.isNull(extension), cb.not(extension.in(FileCategory.knownExtensions())))
+                : extension.in(category.extensions());
     }
 
     /** Every path is reserved, checked and reported on its own, so a job takes a bounded number of them. */
@@ -435,7 +441,7 @@ public class StorageInsightsService {
     }
 
     /** Archive keys are source paths, so two sources can compete for one. The transfer rejects the second. */
-    private static Specification<FileMetadata> belongsToAnotherSource(UUID targetId) {
+    static Specification<FileMetadata> belongsToAnotherSource(UUID targetId) {
         return (root, query, cb) -> {
             var owner = query.subquery(Integer.class);
             var other = owner.from(FileMetadata.class);
@@ -445,7 +451,7 @@ public class StorageInsightsService {
         };
     }
 
-    private Map<UUID, Totals> totals(Specification<FileMetadata> matches) {
+    Map<UUID, Totals> totals(Specification<FileMetadata> matches) {
         var cb = entities.getCriteriaBuilder();
         var query = cb.createTupleQuery();
         var root = query.from(FileMetadata.class);

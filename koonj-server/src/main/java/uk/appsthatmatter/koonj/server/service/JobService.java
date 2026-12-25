@@ -114,7 +114,7 @@ public class JobService {
     }
 
     boolean scannedAutomaticallySince(UUID sourceId, Instant since) {
-        return jobs.existsBySourceConnectionIdAndAutomaticTrueAndCreatedAtAfter(sourceId, since);
+        return jobs.existsBySourceConnectionIdAndOperationAndAutomaticTrueAndCreatedAtAfter(sourceId, Operation.SCAN, since);
     }
 
     public TransferJob create(Operation operation, UUID source, UUID target, List<String> paths,
@@ -160,6 +160,29 @@ public class JobService {
         } else {
             setActor(job);
         }
+        return submit(job);
+    }
+
+    /** The policy run that a job works for. */
+    record PolicyOrigin(UUID runId, String policyName, String ownerSubject, String ownerEmail) {}
+
+    /** Queues a job for a policy. It belongs to the project, like an automatic scan, and its alerts go to the policy's owner. */
+    TransferJob createForPolicy(PolicyOrigin origin, Operation operation, UUID source, UUID target, List<String> paths,
+                                ArchiveMode archiveMode, TransferPlan plan) {
+        TransferJob job = new TransferJob();
+        job.setProjectId(ProjectScope.id());
+        job.setPriority(BACKGROUND);
+        job.setOperation(operation);
+        job.setSourceConnectionId(source);
+        job.setTargetConnectionId(target);
+        job.setRequestedPaths(paths);
+        job.setArchiveMode(archiveMode);
+        job.setPlan(plan);
+        job.setAutomatic(true);
+        job.setPolicyRunId(origin.runId());
+        job.setTriggeredBy("Policy: " + origin.policyName());
+        job.setOwnerSubject(origin.ownerSubject());
+        job.setOwnerEmail(origin.ownerEmail());
         return submit(job);
     }
 
@@ -595,7 +618,10 @@ public class JobService {
                 log(id, now, next == Status.FAILED || next == Status.PARTIAL_FAILURE ? Level.WARNING : Level.INFO, null, result);
                 if (next == Status.COMPLETED || next == Status.PARTIAL_FAILURE || (next == Status.FAILED && error == null)) {
                     current.setScannedFileCount(job.getScannedFileCount());
-                    publishNotification(NotificationEvent.Type.LARGE_BATCH_COMPLETED, current, null, null);
+                    // A policy reports its whole run instead of each batch.
+                    if (current.getPolicyRunId() == null) {
+                        publishNotification(NotificationEvent.Type.LARGE_BATCH_COMPLETED, current, null, null);
+                    }
                 }
                 if (next == Status.FAILED && current.getOperation() != Operation.SCAN) {
                     publishNotification(NotificationEvent.Type.TRANSFER_FAILED, current, path,

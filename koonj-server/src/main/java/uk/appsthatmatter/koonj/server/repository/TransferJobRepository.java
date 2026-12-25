@@ -19,7 +19,7 @@ public interface TransferJobRepository extends JpaRepository<TransferJob, UUID> 
     String VISIBLE = "(j.automatic = true or j.ownerSubject = :owner"
             + " or (cast(:owner as string) is null and j.ownerSubject is null))";
 
-    /** Jobs the owner started, and the project's automatic scans. */
+    /** Jobs the owner started, and the ones that Koonj or a policy started for the project. */
     @Query("select j from TransferJob j where j.projectId = :projectId and " + VISIBLE)
     Page<TransferJob> visible(UUID projectId, String owner, Pageable page);
     Optional<TransferJob> findByIdAndProjectId(UUID id, UUID projectId);
@@ -92,7 +92,10 @@ public interface TransferJobRepository extends JpaRepository<TransferJob, UUID> 
             """)
     List<UUID> activeScanSources(UUID projectId);
 
-    boolean existsBySourceConnectionIdAndAutomaticTrueAndCreatedAtAfter(UUID connectionId, Instant after);
+    boolean existsBySourceConnectionIdAndOperationAndAutomaticTrueAndCreatedAtAfter(UUID connectionId, TransferJob.Operation operation,
+                                                                               Instant after);
+
+    List<TransferJob> findByProjectIdAndPolicyRunIdOrderByCreatedAtDesc(UUID projectId, UUID runId, Pageable page);
 
     @Query("select j.id from TransferJob j where j.status in :statuses")
     List<UUID> idsWithStatus(Collection<TransferJob.Status> statuses);

@@ -9,7 +9,7 @@ public enum Permission {
     ACTIVITY_CONTROL("Control personal activity", "Pause, stop, resume or restart your jobs."),
     STORAGE_VIEW("View Storage status", "See connectivity, usage, capacity and savings."),
     STORAGE_MANAGE("Manage storage connections", "Add, edit, remove, test or scan connections."),
-    POLICY_MANAGE("Manage policies", "Configure file temperature thresholds."),
+    POLICY_MANAGE("Manage policies", "Configure file temperature thresholds and automation policies."),
     OBSERVABILITY_VIEW("View observability", "See server health, metrics, logs and trace links."),
     INTEGRATIONS_MANAGE("Manage integrations", "Configure APIs and MCP servers."),
     PROJECTS_MANAGE("Legacy project permission", "Retained for compatibility. Project membership controls access."),

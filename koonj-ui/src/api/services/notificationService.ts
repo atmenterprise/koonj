@@ -6,9 +6,12 @@ export const notificationEvents = {
   QUOTA_THRESHOLD: 'Quota threshold',
   LICENSE_ALERT: 'License alert',
   STALE_DATA: 'Stale data',
+  POLICY_RUN: 'Automation policy run',
 } as const
 
 export type NotificationEvent = keyof typeof notificationEvents
+/** Events that alert rules cover. Each policy picks its own channels. */
+export type RuleEvent = Exclude<NotificationEvent, 'POLICY_RUN'>
 export const channelTypes = { WEBHOOK: 'Generic webhook', SLACK: 'Slack', TEAMS: 'Microsoft Teams', EMAIL: 'SMTP email' } as const
 export type ChannelType = keyof typeof channelTypes
 type SmtpTls = 'NONE' | 'STARTTLS' | 'SSL'
@@ -54,7 +57,7 @@ export interface Thresholds {
   cooldownMinutes?: number | null
 }
 export interface RuleSettings {
-  eventType: NotificationEvent
+  eventType: RuleEvent
   thresholdConfig: Thresholds
   channelIds: string[]
   enabled: boolean

@@ -158,6 +158,27 @@ public class FileTransferService {
         return accepted;
     }
 
+    /** Checks that a policy's connections can do its work, and returns its storage class in the form jobs use. */
+    String checkPolicy(PolicyDefinition policy) {
+        var endpoints = endpoints(policy.operation(), policy.sourceConnectionId(), policy.targetConnectionId());
+        return storageClass(policy.archives() ? policy.storageClass() : null, policy.archives(), endpoints);
+    }
+
+    /**
+     * Queues one batch for a policy. The caller executes it once its own transaction has committed.
+     *
+     * @param paths where each selected file belongs on the mounted storage, by its archive key
+     * @param unused leaves out files used since they were selected for an archive
+     */
+    TransferJob createForPolicy(PolicyDefinition policy, Map<String, String> paths, TransferPlan.Unused unused,
+                                JobService.PolicyOrigin origin) {
+        String storageClass = checkPolicy(policy);
+        var keys = List.copyOf(paths.keySet());
+        var plan = new TransferPlan(storageClass, keys, List.of(), policy.archives() ? Map.of() : paths, Set.copyOf(keys), null, unused);
+        return jobs.createForPolicy(origin, policy.operation(), policy.sourceConnectionId(), policy.targetConnectionId(), keys,
+                policy.archiveMode(), plan);
+    }
+
     public void execute(TransferJob job) {
         if (!jobs.distributed()) jobs.execute(job, this::transfer);
     }

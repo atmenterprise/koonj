@@ -3,8 +3,9 @@ import { useActivityNotifications } from '../../shared/notifications/ActivityNot
 import { catalogService } from '../services/catalogService'
 import { connectionService } from '../services/connectionService'
 import { insightsService } from '../services/insightsService'
+import { policyService } from '../services/policyService'
 import { transferService } from '../services/transferService'
-import type { CreateConnectionRequest, TransferJobDTO } from '../types'
+import type { CreateConnectionRequest, PolicyRequest, TransferJobDTO } from '../types'
 import { count } from '../../shared/ui/primitives'
 import { jobHistoryKey, queryKeys } from './queries'
 
@@ -138,3 +139,32 @@ export function useTestConnection() {
       title: health.healthy ? 'Connection test passed' : 'Connection test failed', detail: health.message }),
   }, () => typeof settings === 'string' ? connectionService.testConnection(settings) : connectionService.testDraft(settings)) })
 }
+
+function usePolicyChange<T, R>(messages: { started: string; failed: string; complete: (result: R) => string }, action: (input: T) => Promise<R>) {
+  const client = useQueryClient()
+  const { run } = useActivityNotifications()
+  return useMutation({
+    mutationFn: (input: T) => run({ ...messages, complete: result => ({ tone: 'success', title: messages.complete(result) }) }, () => action(input)),
+    onSettled: () => Promise.all([
+      client.invalidateQueries({ queryKey: queryKeys.policies, predicate: query => query.queryKey[1] !== 'preview' }),
+      client.invalidateQueries({ queryKey: queryKeys.jobs }),
+    ]),
+  })
+}
+
+export const useSavePolicy = () => usePolicyChange({ started: 'Saving policy', failed: 'Could not save the policy', complete: () => 'Policy saved' },
+  ({ id, settings }: { id?: string; settings: PolicyRequest }) => policyService.savePolicy(settings, id))
+
+export const useEnablePolicy = () => usePolicyChange({ started: 'Updating policy', failed: 'Could not update the policy',
+  complete: policy => policy.enabled ? 'Policy turned on' : 'Policy turned off' },
+  ({ id, enabled }: { id: string; enabled: boolean }) => policyService.setEnabled(id, enabled))
+
+export const useDeletePolicy = () => usePolicyChange({ started: 'Deleting policy', failed: 'Could not delete the policy', complete: () => 'Policy deleted' },
+  (id: string) => policyService.deletePolicy(id))
+
+export const useRunPolicy = () => usePolicyChange({ started: 'Starting policy', failed: 'Could not start the policy', complete: () => 'Policy run started' },
+  (id: string) => policyService.runPolicy(id))
+
+export const useStopPolicyRun = () => usePolicyChange({ started: 'Stopping run', failed: 'Could not stop the run',
+  complete: run => run.completedAt ? 'Run stopped' : 'Run stops after the current file' },
+  (id: string) => policyService.stopRun(id))

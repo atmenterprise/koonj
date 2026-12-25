@@ -102,7 +102,9 @@ class NotificationConsumer {
         }
         String recipient = delivery.getRecipient();
         if (recipient == null) {
-            return new Outcome(FAILED, 0, event.system() ? "No admin recipients configured" : "The job owner has no verified email address", false);
+            return new Outcome(FAILED, 0, event.system() ? "No admin recipients configured"
+                    : event.type() == NotificationEvent.Type.POLICY_RUN
+                    ? "The policy owner has no verified email address and the channel has no admin recipients" : "The job owner has no verified email address", false);
         }
         boolean actorRecipient = !event.system() && event.actorId() != null && Objects.equals(event.actorEmail(), recipient);
         var accounts = actorRecipient ? preferences.findById(event.actorId()).stream().toList()

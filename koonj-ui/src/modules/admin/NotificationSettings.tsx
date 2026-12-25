@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   channelTypes, notificationEvents, notificationService,
-  type ChannelSettings, type ChannelType, type NotificationChannel, type NotificationEvent,
+  type ChannelSettings, type ChannelType, type NotificationChannel, type RuleEvent,
   type NotificationRule, type RuleSettings, type Thresholds,
 } from '../../api/services/notificationService'
 import { ApiPageState } from '../../shared/ui/ApiPageState'
@@ -10,7 +10,6 @@ import { Badge, Button, Icon, time } from '../../shared/ui/primitives'
 import { Card, EmptyState } from '../../shared/ui/layout'
 
 const keys = ['notification-admin'] as const
-const eventTypes = Object.keys(notificationEvents) as NotificationEvent[]
 const types = Object.keys(channelTypes) as ChannelType[]
 
 function formText(form: FormData, name: string) {
@@ -124,7 +123,7 @@ export function ChannelEditor({ channel, emailOnly, onSaved, close }: {
   </form>
 }
 
-const thresholdFields: Record<NotificationEvent, { name: keyof Thresholds; label: string; min: number; max?: number; hint: string }[]> = {
+const thresholdFields: Record<RuleEvent, { name: keyof Thresholds; label: string; min: number; max?: number; hint: string }[]> = {
   LARGE_BATCH_COMPLETED: [
     { name: 'fileCount', label: 'Minimum files', min: 1, hint: '1,000 by default' },
     { name: 'bytes', label: 'Minimum bytes', min: 1, hint: '10 GB by default' },
@@ -135,8 +134,10 @@ const thresholdFields: Record<NotificationEvent, { name: keyof Thresholds; label
   STALE_DATA: [{ name: 'bytes', label: 'Minimum stale bytes', min: 1, hint: '1 TB by default' }],
 }
 
+const eventTypes = Object.keys(thresholdFields) as RuleEvent[]
+
 function RuleEditor({ rule, channels, close }: { rule?: NotificationRule; channels: NotificationChannel[]; close: () => void }) {
-  const [type, setType] = useState<NotificationEvent>(rule?.eventType ?? 'LARGE_BATCH_COMPLETED')
+  const [type, setType] = useState<RuleEvent>(rule?.eventType ?? 'LARGE_BATCH_COMPLETED')
   const [channelIds, setChannelIds] = useState(rule?.channelIds ?? [])
   const queryClient = useQueryClient()
   const mutation = useMutation({
@@ -157,7 +158,7 @@ function RuleEditor({ rule, channels, close }: { rule?: NotificationRule; channe
   return <form className="admin-editor notification-editor" onSubmit={save}>
     <h3>{rule ? 'Edit rule' : 'New rule'}</h3>
     <fieldset className="admin-form-fields" disabled={mutation.isPending}>
-      <label>Event<select value={type} onChange={event => setType(event.target.value as NotificationEvent)}>
+      <label>Event<select value={type} onChange={event => setType(event.target.value as RuleEvent)}>
         {eventTypes.map(value => <option key={value} value={value}>{notificationEvents[value]}</option>)}
       </select></label>
       {thresholdFields[type].map(field => <label key={field.name}>{field.label}

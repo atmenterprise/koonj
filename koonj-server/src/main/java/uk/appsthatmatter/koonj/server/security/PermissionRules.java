@@ -25,5 +25,17 @@ public final class PermissionRules {
     public static final String ARCHIVE_UNUSED = CATALOG_VIEW + " and " + ARCHIVE;
     public static final String JOB_CONTROL = ACTIVITY_VIEW + " and " + ACTIVITY_CONTROL;
 
+    public static final String AUTOMATION_VIEW = ACTIVITY_VIEW + " or " + POLICY_MANAGE;
+    public static final String AUTOMATION_PREVIEW = CATALOG_VIEW + " and " + POLICY_MANAGE;
+    public static final String AUTOMATION_STOP = POLICY_MANAGE + " or (" + JOB_CONTROL + ")";
+    private static final String AUTOMATION_RUN = AUTOMATION_PREVIEW + " and " + TRANSFER_RUN;
+    private static final String SAVED_POLICY = "(!@policyService.purges(#id) or " + TRANSFER_PURGE + ")";
+    private static final String SUBMITTED_POLICY = "(!#request.definition().purges() or " + TRANSFER_PURGE + ")";
+    public static final String AUTOMATION_CREATE = AUTOMATION_RUN + " and " + SUBMITTED_POLICY;
+    public static final String AUTOMATION_UPDATE = AUTOMATION_CREATE + " and " + SAVED_POLICY;
+    public static final String AUTOMATION_START = AUTOMATION_RUN + " and " + SAVED_POLICY;
+    /** Anyone who manages policies can turn one off. */
+    public static final String AUTOMATION_ENABLE = POLICY_MANAGE + " and (!#request.enabled() or (" + AUTOMATION_START + "))";
+
     private PermissionRules() {}
 }
