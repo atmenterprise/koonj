@@ -8,6 +8,12 @@ export interface ActivityMessage {
   title: string
   detail?: string
   jobId?: string
+  /** Identifies an ongoing condition. A later message with the same key replaces this one. */
+  key?: string
+  /** Stays on screen until it is dismissed or replaced. */
+  persistent?: boolean
+  /** An action dismisses the message unless keepOpen is set. */
+  actions?: { label: string; run: () => void; keepOpen?: boolean }[]
 }
 
 export interface ActivityNotice extends ActivityMessage {
@@ -15,6 +21,15 @@ export interface ActivityNotice extends ActivityMessage {
   pending: boolean
   dismissed?: boolean
   read?: boolean
+}
+
+/** Adds a message, or updates the notification with the same key. Repeating a dismissed message does not show it again. */
+export function addNotice(notices: ActivityNotice[], id: number, message: ActivityMessage): ActivityNotice[] {
+  const existing = message.key ? notices.find(notice => notice.key === message.key) : undefined
+  if (!existing) return [...notices, { id, ...message, pending: false }]
+  const repeated = existing.title === message.title && existing.tone === message.tone
+  const next = { id: existing.id, ...message, pending: false, dismissed: repeated && existing.dismissed, read: repeated && existing.read }
+  return notices.map(notice => notice === existing ? next : notice)
 }
 
 export function errorDetail(error: unknown) {

@@ -2,6 +2,8 @@ package uk.appsthatmatter.koonj.server.service;
 
 import uk.appsthatmatter.koonj.server.connectorruntime.StorageConnectors;
 import uk.appsthatmatter.koonj.server.security.ProjectScope;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.http.HttpStatus;
@@ -15,6 +17,7 @@ import uk.appsthatmatter.koonj.server.repository.FileMetadataRepository;
 import uk.appsthatmatter.koonj.server.repository.StorageConnectionRepository;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -26,6 +29,7 @@ import java.util.function.Predicate;
 
 @Service
 public class CatalogScanService {
+    private static final Logger LOG = LoggerFactory.getLogger(CatalogScanService.class);
     private final ConnectionService connections;
     private final StorageConnectors connectors;
     private final FileMetadataRepository files;
@@ -33,10 +37,14 @@ public class CatalogScanService {
     private final TransactionTemplate transaction;
     private final StorageConnectionRepository storage;
     private final TransferReservations reservations;
+    private final ConnectionHealthService health;
+    /** The least time between two automatic scans of a source, so an unstable mount is not scanned over and over. */
+    private static final Duration AUTOMATIC_INTERVAL = Duration.ofHours(1);
 
     public CatalogScanService(ConnectionService connections, StorageConnectors connectors,
                               FileMetadataRepository files, JobService jobs, TransactionTemplate transaction,
-                              StorageConnectionRepository storage, TransferReservations reservations) {
+                              StorageConnectionRepository storage, TransferReservations reservations,
+                              ConnectionHealthService health) {
         this.connections = connections;
         this.connectors = connectors;
         this.files = files;
@@ -44,15 +52,27 @@ public class CatalogScanService {
         this.transaction = transaction;
         this.storage = storage;
         this.reservations = reservations;
+        this.health = health;
     }
 
-    public JobResponse submit(UUID id) {
+    public JobResponse submit(UUID id) { return submit(id, false); }
+
+    /** Queues a scan. {@code acceptEmpty} confirms that the storage may be empty, which clears its catalog. */
+    public JobResponse submit(UUID id, boolean acceptEmpty) {
+        StorageConnection checked = connections.active(id);
+        if (health.checkable(checked)) {
+            var probe = health.check(List.of(checked)).get(id);
+            if (!probe.healthy()) {
+                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, checked.getName() + " is not reachable. " + probe.message());
+            }
+            if (probe.empty() && !acceptEmpty) throw new ResponseStatusException(HttpStatus.CONFLICT, probe.message());
+        }
         TransferJob job = transaction.execute(status -> {
             StorageConnection connection = storage.findByIdForUpdate(id, ProjectScope.id()).orElseThrow(() ->
                     new ResponseStatusException(HttpStatus.NOT_FOUND, "Storage connection was not found"));
             if (!connection.isActive()) throw new IllegalArgumentException("Storage connection is inactive");
             if (jobs.hasActiveScan(id)) throw new ResponseStatusException(HttpStatus.CONFLICT, "A scan already exists for this connection");
-            return jobs.create(TransferJob.Operation.SCAN, id, null, List.of());
+            return jobs.createScan(id, false, acceptEmpty);
         });
         JobResponse accepted = JobResponse.from(job);
         execute(job);
@@ -62,13 +82,20 @@ public class CatalogScanService {
     public ScanSourcesResponse submitSources() {
         var queued = new ArrayList<TransferJob>();
         int existingScanCount = 0;
-        for (UUID id : storage.activeSourceIds(ProjectScope.id())) {
+        int unavailableCount = 0;
+        var sources = storage.activeSourceIds(ProjectScope.id());
+        var probes = health.check(storage.findAllById(sources).stream().filter(health::checkable).toList());
+        for (UUID id : sources) {
+            if (probes.containsKey(id) && !probes.get(id).usable()) {
+                unavailableCount++;
+                continue;
+            }
             try {
                 TransferJob job = transaction.execute(status -> {
                     StorageConnection connection = storage.findByIdForUpdate(id, ProjectScope.id()).orElse(null);
                     if (connection == null || !connection.isActive() || connection.getRole() == StorageRole.TARGET) return null;
                     if (jobs.hasActiveScan(id)) throw new ResponseStatusException(HttpStatus.CONFLICT, "A scan already exists");
-                    return jobs.create(TransferJob.Operation.SCAN, id, null, List.of());
+                    return jobs.createScan(id, false, false);
                 });
                 if (job != null) {
                     queued.add(job);
@@ -79,7 +106,23 @@ public class CatalogScanService {
                 existingScanCount++;
             }
         }
-        return new ScanSourcesResponse(queued.stream().map(JobResponse::from).toList(), existingScanCount);
+        return new ScanSourcesResponse(queued.stream().map(JobResponse::from).toList(), existingScanCount, unavailableCount);
+    }
+
+    /** Queues an automatic scan unless the source is busy or had one recently. */
+    void submitAutomatic(UUID id) {
+        try {
+            TransferJob job = transaction.execute(status -> {
+                StorageConnection connection = storage.findByIdForUpdate(id, ProjectScope.id()).orElse(null);
+                if (connection == null || !connection.isActive() || jobs.hasActiveScan(id)
+                        || jobs.scannedAutomaticallySince(id, Instant.now().minus(AUTOMATIC_INTERVAL))) return null;
+                return jobs.createScan(id, true, false);
+            });
+            if (job != null) execute(job);
+        } catch (ResponseStatusException busy) {
+            // A transfer is using the storage, or it went away again. The next check tries again.
+            LOG.debug("Automatic scan of connection {} was not queued: {}", id, busy.getReason());
+        }
     }
 
     public void execute(TransferJob job) {
@@ -92,6 +135,10 @@ public class CatalogScanService {
         StorageConnector connector = connectors.resolve(source);
         List<ScannedFileInfo> discovered = connector.listFiles(source, "");
         jobs.checkpoint(job);
+        if (discovered.isEmpty() && !job.isAcceptEmpty() && health.cataloged(source.getId())) {
+            health.markEmpty(source.getId());
+            throw new IOException(ConnectionHealthService.EMPTY);
+        }
         jobs.totals(job, discovered.size(), discovered.stream().mapToLong(ScannedFileInfo::sizeBytes).sum());
         transaction.executeWithoutResult(status -> {
             var stale = new HashMap<String, FileMetadata>();
@@ -131,6 +178,7 @@ public class CatalogScanService {
             }
             jobs.checkpoint(job);
             files.deleteAll(stale.values());
+            health.clearEmpty(source.getId());
             if (connector.archiveTarget()) clearMissingArchiveCopies(source.getId(), key -> !objects.contains(key));
         });
         jobs.scanned(job, discovered.size(), Math.toIntExact(discovered.stream().filter(item -> item.entryType() == EntryType.FILE).count()));

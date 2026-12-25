@@ -188,6 +188,28 @@ export interface ConnectionHealthDTO {
   capacity?: { totalBytes: number; usedBytes: number; availableBytes: number } | null
 }
 
+export type ConnectionHealthState = 'ONLINE' | 'OFFLINE' | 'EMPTY' | 'UNCHECKED'
+
+/** Last recorded health of an active connection. */
+export interface ConnectionHealthStatusDTO {
+  connectionId: string
+  name: string
+  state: ConnectionHealthState
+  /** Null without the permission to view storage status. */
+  message: string | null
+  checkedAt: string | null
+  offlineSince: string | null
+  emptySince: string | null
+  lastScanAt: string | null
+  scanning: boolean
+}
+
+export interface ScanSourcesDTO {
+  jobs: TransferJobDTO[]
+  existingScanCount: number
+  unavailableCount: number
+}
+
 export interface StorageUsageDTO {
   footprints: { connectionId: string; storageClass: string | null; fileCount: number; sizeBytes: number }[]
   reclaimed: { sourceConnectionId: string; targetConnectionId: string; fileCount: number; sizeBytes: number }[]

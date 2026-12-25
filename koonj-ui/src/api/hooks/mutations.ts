@@ -71,8 +71,13 @@ export function useRecallNowMutation() {
 export function useScanMutation() {
   const client = useQueryClient()
   const { runJob } = useActivityNotifications()
-  return useMutation({ mutationFn: (id: string) => runJob('Scan', () => catalogService.triggerScan(id)),
-    onSuccess: job => invalidateJobsAndCatalog(client, [job]) })
+  return useMutation({
+    mutationFn: (request: string | { id: string; acceptEmpty: boolean }) => runJob('Scan', () => typeof request === 'string'
+      ? catalogService.triggerScan(request) : catalogService.triggerScan(request.id, request.acceptEmpty)),
+    onSuccess: job => invalidateJobsAndCatalog(client, [job]),
+    // Submitting a scan also checks the storage.
+    onSettled: () => client.invalidateQueries({ queryKey: queryKeys.connectionHealth }),
+  })
 }
 
 export function useScanSourcesMutation() {
@@ -82,15 +87,19 @@ export function useScanSourcesMutation() {
     mutationFn: () => run({
       started: 'Queuing source scans',
       failed: 'Could not queue source scans',
-      complete: ({ jobs, existingScanCount }) => ({
-        tone: jobs.length ? 'success' : 'info',
+      complete: ({ jobs, existingScanCount, unavailableCount }) => ({
+        tone: unavailableCount ? 'error' : jobs.length ? 'success' : 'info',
         title: jobs.length ? `${count(jobs.length)} source ${jobs.length === 1 ? 'scan' : 'scans'} queued`
-          : existingScanCount ? 'Sources already have queued or active storage jobs' : 'No active sources to scan',
-        detail: jobs.length && existingScanCount ? `${count(existingScanCount)} with queued or active storage jobs.` : undefined,
+          : unavailableCount ? 'No sources could be scanned' : existingScanCount ? 'Sources already have queued or active storage jobs' : 'No active sources to scan',
+        detail: [
+          (jobs.length || unavailableCount) && existingScanCount && `${count(existingScanCount)} with queued or active storage jobs.`,
+          unavailableCount && `${count(unavailableCount)} skipped because the storage is unreachable or unexpectedly empty.`,
+        ].filter(Boolean).join('\n') || undefined,
       }),
     }, () => catalogService.scanSources()),
     onSuccess: ({ jobs }) => jobs.length ? invalidateJobsAndCatalog(client, jobs)
       : client.invalidateQueries({ queryKey: queryKeys.jobs }),
+    onSettled: () => client.invalidateQueries({ queryKey: queryKeys.connectionHealth }),
   })
 }
 
@@ -99,6 +108,14 @@ export function invalidateConnections(client: QueryClient) {
     client.invalidateQueries({ queryKey: queryKeys.connections }),
     client.invalidateQueries({ queryKey: queryKeys.catalogLocations }),
   ])
+}
+
+/** Checks one connection again, such as after its settings change. */
+export async function recheckConnection(client: QueryClient, id: string) {
+  await connectionService.checkHealth(id)
+  // Marks a check as just started, so the health list is polled quickly.
+  client.setQueryData<{ checkedAfter: string }>(queryKeys.connectionCheck, previous => previous && { ...previous })
+  await client.invalidateQueries({ queryKey: queryKeys.connectionHealth })
 }
 
 export function useDeleteConnection() {

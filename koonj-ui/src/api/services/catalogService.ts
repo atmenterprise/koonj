@@ -1,6 +1,9 @@
 import { apiClient } from '../client'
 import type { ArchiveActivityDTO, BundleEntryDTO, CatalogFavorite, CatalogFavoriteTarget, CatalogLocationDTO, CatalogMetadataEntry, CatalogMetadataWriteRequest,
-  CatalogParams, FileAttributesDTO, FileMovementDTO, PageResponse, PaginatedFileResponse, TransferJobDTO } from '../types'
+  CatalogParams, FileAttributesDTO, FileMovementDTO, PageResponse, PaginatedFileResponse, ScanSourcesDTO, TransferJobDTO } from '../types'
+
+// The server checks the storage before it accepts a scan, and waits up to 20 seconds for it.
+const scanTimeout = 30_000
 
 export const catalogService = {
   async getFavorites(signal?: AbortSignal) {
@@ -38,10 +41,12 @@ export const catalogService = {
     return (await apiClient.get<Blob>(`/catalog/locations/${connectionId}/lineage/report`,
       { params: { path }, responseType: 'blob', timeout: 0, headers: { Accept: 'text/csv' } })).data
   },
-  async triggerScan(connectionId: string, signal?: AbortSignal) {
-    return (await apiClient.post<TransferJobDTO>(`/catalog/scan/${connectionId}`, undefined, { signal })).data
+  /** acceptEmpty confirms that the storage may be empty, which clears its catalog. */
+  async triggerScan(connectionId: string, acceptEmpty = false) {
+    return (await apiClient.post<TransferJobDTO>(`/catalog/scan/${connectionId}`, undefined,
+      { params: acceptEmpty ? { acceptEmpty } : undefined, timeout: scanTimeout })).data
   },
   async scanSources() {
-    return (await apiClient.post<{ jobs: TransferJobDTO[]; existingScanCount: number }>('/catalog/scan/sources')).data
+    return (await apiClient.post<ScanSourcesDTO>('/catalog/scan/sources', undefined, { timeout: scanTimeout })).data
   },
 }

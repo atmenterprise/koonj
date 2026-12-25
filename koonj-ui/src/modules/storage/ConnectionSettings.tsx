@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { invalidateConnections } from '../../api/hooks/mutations'
+import { invalidateConnections, recheckConnection } from '../../api/hooks/mutations'
 import { queryKeys, useConnectors } from '../../api/hooks/queries'
 import { connectionService } from '../../api/services/connectionService'
 import { connectorService } from '../../api/services/connectorService'
@@ -215,6 +215,8 @@ export function ConnectionSettings({ connection, onClose }: { connection?: Stora
       setHealth(undefined)
       setFeedback({ error: false, message: rotating ? 'Storage credential rotated.' : 'Connection saved.' })
       await invalidateConnections(client)
+      // The saved connection is unaffected if this fails. The server checks again on its schedule.
+      recheckConnection(client, result.id).catch(() => undefined)
     } catch (error) {
       setFeedback({ error: true, message: error instanceof Error ? error.message : 'Could not save the connection.' })
     } finally {

@@ -472,6 +472,30 @@ class PhysicalCatalogIntegrationTest {
     }
 
     @Test
+    void connectionHealthHidesStorageDetailsFromViewersAndStaysInTheProject() throws Exception {
+        String operator = token("health-operator", "KOONJ_OPERATOR");
+        String viewer = token("health-viewer", "KOONJ_VIEWER");
+        for (String user : List.of(operator, viewer)) {
+            String project = firstProject(user);
+            var missing = connection(ProviderType.LOCAL, root.resolve("missing").toString());
+            missing.setProjectId(UUID.fromString(project));
+            connections.saveAndFlush(missing);
+            request(post("/api/v1/connections/health/check"), user, project).andExpect(status().isAccepted())
+                    .andExpect(jsonPath("$.checkedAfter").exists());
+            await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                    request(get("/api/v1/connections/health"), user, project)
+                            .andExpect(jsonPath("$.length()").value(1))
+                            .andExpect(jsonPath("$[0].connectionId").value(missing.getId().toString()))
+                            .andExpect(jsonPath("$[0].state").value("OFFLINE")));
+            var message = request(get("/api/v1/connections/health"), user, project);
+            if (user.equals(operator)) message.andExpect(jsonPath("$[0].message").isNotEmpty());
+            else message.andExpect(jsonPath("$[0].message").isEmpty());
+            request(post("/api/v1/connections/health/check").param("connectionId", source.getId().toString()), user, project)
+                    .andExpect(status().isNotFound());
+        }
+    }
+
+    @Test
     void testsSubmittedConnectionSettingsWithoutRegisteringAConnection() throws Exception {
         String admin = token("draft-connection-admin", "KOONJ_ADMIN");
         String project = firstProject(admin);
@@ -1233,7 +1257,9 @@ class PhysicalCatalogIntegrationTest {
         completed(catalog.submit(bucket.getId()));
         assertThat(entry(bucket, "external").entryType()).isEqualTo(EntryType.FILE);
         s3.deleteFile(bucket, "external");
-        completed(catalog.submit(bucket.getId()));
+        failed(catalog.submit(bucket.getId()));
+        assertThat(inventory(bucket)).hasSize(1);
+        completed(catalog.submit(bucket.getId(), true));
         assertThat(inventory(bucket)).isEmpty();
     }
 
@@ -1262,11 +1288,11 @@ class PhysicalCatalogIntegrationTest {
         assertThat(s3.objects.keySet()).containsExactly("report");
 
         completed(catalog.submit(source.getId()));
-        completed(catalog.submit(bucket.getId()));
+        completed(catalog.submit(bucket.getId(), true));
         assertThat(entry(source, "report").storageState()).isEqualTo(StorageState.ARCHIVED_COPY);
         assertThat(entry(bucket, "report").checksumSha256()).isNotBlank();
         s3.deleteFile(bucket, "report");
-        completed(catalog.submit(bucket.getId()));
+        completed(catalog.submit(bucket.getId(), true));
         assertThat(inventory(bucket)).isEmpty();
         assertThat(entry(source, "report").storageState()).isEqualTo(StorageState.LOCAL_ONLY);
     }

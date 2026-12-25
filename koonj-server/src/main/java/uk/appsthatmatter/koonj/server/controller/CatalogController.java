@@ -53,9 +53,11 @@ public class CatalogController {
 
     @PostMapping("/scan/{connectionId}")
     @ResponseStatus(HttpStatus.ACCEPTED)
-    @Operation(summary = "Queue a catalog scan", description = "Discover physical entries and remove entries absent from the scanned location. Track completion through the returned job ID.")
+    @Operation(summary = "Queue a catalog scan", description = "Discover physical entries and remove entries absent from the scanned location. Storage must be reachable. If it is empty while the catalog has entries, the catalog is kept unless acceptEmpty is true. Track completion through the returned job ID.")
     @PreAuthorize(PermissionRules.CATALOG_SCAN)
-    public JobResponse scan(@PathVariable UUID connectionId) { return catalog.submit(connectionId); }
+    public JobResponse scan(@PathVariable UUID connectionId, @RequestParam(defaultValue = "false") boolean acceptEmpty) {
+        return catalog.submit(connectionId, acceptEmpty);
+    }
 
     @PostMapping("/scan/sources")
     @ResponseStatus(HttpStatus.ACCEPTED)

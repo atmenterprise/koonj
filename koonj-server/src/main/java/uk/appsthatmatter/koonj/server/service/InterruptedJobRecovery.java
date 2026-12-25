@@ -51,7 +51,7 @@ public class InterruptedJobRecovery implements ApplicationRunner {
         jobs.findAllById(interrupted).stream().filter(job -> job.getOperation() != TransferJob.Operation.SCAN)
                 .forEach(job -> jobService.publishNotification(NotificationEvent.Type.TRANSFER_FAILED, job, null, reason));
         String legacyReason = "Paused job has no verified owner. Resubmit to retry.";
-        for (var job : jobs.findByStatusAndOwnerSubjectIsNull(Status.PAUSED)) {
+        for (var job : jobs.findByStatusAndOwnerSubjectIsNullAndAutomaticFalse(Status.PAUSED)) {
             job.setStatus(Status.FAILED);
             job.setCompletedAt(finished);
             job.setDetails(legacyReason);

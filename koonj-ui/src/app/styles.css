@@ -878,6 +878,7 @@
   .activity-notice-message strong { display: block; font-size: 13px; font-weight: 600; }
   .activity-notice-label { display: none; }
   .activity-notice-message p { max-height: 96px; margin-top: 2px; overflow: auto; color: var(--muted); font-size: 13px; white-space: pre-line; }
+  .activity-notice-actions { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
   .activity-notice-link { grid-column: 2; justify-self: start; margin-inline-start: -8px; }
 
   .loading-rows { display: grid; gap: 8px; padding: 14px; }

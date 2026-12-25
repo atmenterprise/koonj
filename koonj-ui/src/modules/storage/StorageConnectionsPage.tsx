@@ -1,7 +1,7 @@
 import { connectorLabel } from '../../api/mappers'
 import { useState } from 'react'
 import { useDeleteConnection, useScanSourcesMutation } from '../../api/hooks/mutations'
-import { useConnections } from '../../api/hooks/queries'
+import { useConnectionHealth, useConnections } from '../../api/hooks/queries'
 import type { StorageConnectionDTO } from '../../api/types'
 import { usePermissions } from '../../auth/WorkspacePermissions'
 import { ApiPageState } from '../../shared/ui/ApiPageState'
@@ -11,6 +11,7 @@ import { ConnectionActions, ConnectionDetailsRow, ConnectionName } from './Conne
 import { createColumnHelper, tableFeatures, useTable } from '@tanstack/react-table'
 import { DataTable } from '../../components/ui/data-table'
 import { ConnectionSettings } from './ConnectionSettings'
+import { connectionBadge } from './connectionHealth'
 import { roles } from './StorageConnectivity'
 
 const pageSize = 12
@@ -34,19 +35,29 @@ function filterConnections(connections: StorageConnectionDTO[], search: string, 
   })
 }
 
-export function StorageConnectionsPage({ navigate }: { navigate: Navigate }) {
+export function StorageConnectionsPage({ edit, navigate }: { edit: string | null; navigate: Navigate }) {
   const { can } = usePermissions()
   const canManage = can('STORAGE_MANAGE')
   const connections = useConnections()
+  const health = useConnectionHealth()
+  const states = new Map(health.data?.map(status => [status.connectionId, status.state]))
   const [search, setSearch] = useState('')
   const [role, setRole] = useState<RoleFilter>('all')
   const [provider, setProvider] = useState('')
   const [pageIndex, setPageIndex] = useState(0)
   const [expanded, setExpanded] = useState<string>()
-  const [settings, setSettings] = useState<StorageConnectionDTO | 'new'>()
+  const [selected, setSettings] = useState<StorageConnectionDTO | 'new'>()
   const [pendingDelete, setPendingDelete] = useState<StorageConnectionDTO>()
   const remove = useDeleteConnection()
   const scanSources = useScanSourcesMutation()
+
+  // A notification can link straight to the settings of a connection.
+  const settings = selected ?? connections.data?.find(connection => connection.id === edit)
+
+  function closeSettings() {
+    setSettings(undefined)
+    if (edit) navigate('/management')
+  }
 
   function goToPage(next: number) {
     setPageIndex(next)
@@ -63,8 +74,10 @@ export function StorageConnectionsPage({ navigate }: { navigate: Navigate }) {
     column.display({ id: 'connection', header: 'Connection', meta: { rowHeader: true }, cell: ({ row }) => <ConnectionName connection={row.original} /> }),
     column.accessor('basePathOrBucket', { header: 'Path or bucket', meta: { className: 'connection-row-path' } }),
     column.accessor(connection => roles[connection.role], { id: 'role', header: 'Role' }),
-    column.display({ id: 'status', header: 'Status', cell: ({ row }) =>
-      <Badge dot tone={row.original.active ? 'green' : 'neutral'}>{row.original.active ? 'Active' : 'Inactive'}</Badge> }),
+    column.display({ id: 'status', header: 'Status', cell: ({ row }) => {
+      const { label, tone } = connectionBadge(row.original.active, states.get(row.original.id))
+      return <Badge dot tone={tone}>{label}</Badge>
+    } }),
     column.display({ id: 'actions', header: 'Actions', meta: { headerClassName: 'text-right' }, cell: ({ row }) =>
       <ConnectionActions connection={row.original} expanded={expanded === row.original.id}
         onToggle={() => setExpanded(expanded === row.original.id ? undefined : row.original.id)}
@@ -129,7 +142,7 @@ export function StorageConnectionsPage({ navigate }: { navigate: Navigate }) {
         </div>
       </> : <p className="empty compact" role="status">{registered.length ? 'No connections match these filters.' : 'No storage connections configured.'}</p>}
     </section>
-    {canManage && settings && <ConnectionSettings connection={settings === 'new' ? undefined : settings} onClose={() => setSettings(undefined)} />}
+    {canManage && settings && <ConnectionSettings connection={settings === 'new' ? undefined : settings} onClose={closeSettings} />}
     {canManage && pendingDelete && <Dialog title="Delete connection" onClose={() => { if (!remove.isPending) setPendingDelete(undefined) }}>
       <div className="dialog-body">
         <p>Delete {pendingDelete.name}?</p>
