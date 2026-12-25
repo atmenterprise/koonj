@@ -217,6 +217,10 @@ export interface FileMetadataDTO {
   lastAccessedAt: string | null
   archivedAt: string | null
   errorMessage: string | null
+  /** Set on compressed files, links to them, and originals archived inside one, whose s3Key is the compressed file. */
+  compression?: Compression | null
+  originalSizeBytes?: number | null
+  entryCount?: number | null
 }
 
 export interface FileAttributesDTO {
@@ -245,6 +249,7 @@ export interface FileMovementDTO {
   sizeBytes: number
   archiveRemoved: boolean
   error: string | null
+  compression?: Compression | null
 }
 
 export interface PageResponse<T> {
@@ -333,6 +338,9 @@ export interface InsightsHeatmapDTO {
 }
 
 export type ArchiveMode = 'COPY' | 'PURGE'
+export type Compression = 'ZIP' | 'TAR_GZ'
+/** One file inside a compressed archive, by the path it had when it was archived. */
+export interface BundleEntryDTO { path: string; sizeBytes: number; checksumSha256: string }
 export type TransferOperation = 'ARCHIVE' | 'RECALL' | 'SCAN'
 export type JobStatus = 'PENDING' | 'RUNNING' | 'PAUSING' | 'PAUSED' | 'STOPPING' | 'STOPPED' | 'COMPLETED' | 'PARTIAL_FAILURE' | 'FAILED'
 export type JobAction = 'PAUSE' | 'RESUME' | 'STOP' | 'RESTART'
@@ -347,6 +355,8 @@ export interface TransferJobDTO {
   requestedPaths: string[]
   archiveMode?: ArchiveMode
   deleteFromTarget?: boolean
+  compression?: Compression | null
+  extract?: boolean
   totalFiles: number
   processedFiles: number
   failedFiles: number
@@ -373,9 +383,9 @@ export interface JobEventDTO {
 
 type TransferSelection = { paths: string[]; fileIds?: string[] } | { fileIds: string[]; paths?: string[] }
 type TransferEndpoints = { sourceConnectionId: string; targetConnectionId: string }
-export type ArchiveRequest = TransferEndpoints & TransferSelection & { storageClass?: string; archiveMode?: ArchiveMode }
+export type ArchiveRequest = TransferEndpoints & TransferSelection & { storageClass?: string; archiveMode?: ArchiveMode; compression?: Compression }
 type MountedFolderSelection = { targetFolderPaths: string[]; paths?: string[]; fileIds?: string[] }
-export type RecallRequest = TransferEndpoints & (TransferSelection | MountedFolderSelection) & { deleteFromTarget?: boolean }
+export type RecallRequest = TransferEndpoints & (TransferSelection | MountedFolderSelection) & { deleteFromTarget?: boolean; extract?: boolean }
 
 export interface DashboardSummaryDTO {
   reclaimedLocalBytes: number

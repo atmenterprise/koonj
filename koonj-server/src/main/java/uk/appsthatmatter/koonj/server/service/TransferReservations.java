@@ -8,6 +8,7 @@ import org.springframework.web.server.ResponseStatusException;
 import uk.appsthatmatter.koonj.server.connectorruntime.LegacyProviders;
 import uk.appsthatmatter.koonj.server.connectorruntime.StorageConnectors;
 import uk.appsthatmatter.koonj.server.connector.StoragePaths;
+import uk.appsthatmatter.koonj.server.entity.Compression;
 import uk.appsthatmatter.koonj.server.entity.StorageConnection;
 import uk.appsthatmatter.koonj.server.entity.TransferJob;
 import uk.appsthatmatter.koonj.server.entity.TransferReservation;
@@ -120,6 +121,16 @@ final class TransferReservations {
         for (String path : plan.sourcePaths()) {
             boolean subtree = !plan.exactPaths().contains(path);
             scopes.add(from.scope(path, subtree));
+            if (plan.compression() != null) {
+                // The packed file takes a path beside the selection, on both sides.
+                String bundle = plan.compression().bundlePath(path);
+                scopes.add(from.scope(bundle, false));
+                scopes.add(to.scope(bundle, false));
+                continue;
+            }
+            if (plan.extract() && Compression.ofPath(path) != null) {
+                scopes.add(to.scope(FileTransferService.extractionRoot(path, plan.restorePaths().getOrDefault(path, path)), true));
+            }
             if (subtree || !plan.restorePaths().containsKey(path)) scopes.add(to.scope(path, subtree));
         }
         plan.restorePaths().values().forEach(path -> scopes.add(to.scope(path, false)));

@@ -67,6 +67,7 @@ npm run preview
 4. In **Catalog explorer**, select the local connection and the `docs` folder. Open `report.txt` to inspect its metadata.
 5. Select the file, choose **Archive to S3**, pick the LocalStack bucket, and submit. Confirm the archive submission toast. In the browser's Network panel, the archive request is a `POST /api/v1/transfers/archive` with the selected catalog file ID.
 6. Open **Activity log** and watch the archive job reach **Completed**. A small file may finish before the first refresh. Return to Explorer to check the **Archived** state and checksum. Select the archived file and use **Recall to Local/NAS** to restore it to an eligible mounted connection.
+7. Select the `docs` folder, choose **Archive to S3** with **Compression** set to ZIP and mode **Purge**. The folder is replaced by a `docs.zip` link labelled **ZIP** and **Zipped · Archived**, and its details list the contents. Recall it with **Unzip after recall** and confirm that `docs/report.txt` is back and `docs.zip` is gone.
 
 The dashboard totals, folder tree, and job history use the paginated API, and Explorer search matches a relative-path prefix under the selected folder.
 

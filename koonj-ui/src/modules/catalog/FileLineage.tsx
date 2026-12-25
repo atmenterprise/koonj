@@ -3,6 +3,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { queryKeys } from '../../api/hooks/queries'
 import { catalogService } from '../../api/services/catalogService'
 import type { CatalogLocationDTO, FileMetadataDTO, FileMovementDTO } from '../../api/types'
+import { compressionLabels, isPacked } from '../../api/mappers'
 import { saveFile } from '../../shared/download'
 import { LoadingRows } from '../../shared/ui/feedback'
 import { Badge, Button, Icon, bytes, count, date, time } from '../../shared/ui/primitives'
@@ -55,10 +56,12 @@ function Movement({ movement, expanded, onToggle }: { movement: FileMovementDTO;
         <dl className="lineage-checksums">
           <div><dt>Source SHA-256</dt><dd>{movement.sourceChecksum ? <code>{movement.sourceChecksum}</code> : 'Not recorded'}</dd></div>
           <div><dt>Destination SHA-256</dt><dd>{movement.targetChecksum ? <code>{movement.targetChecksum}</code> : 'Not recorded'}</dd></div>
+          {movement.compression && <div><dt>Compression</dt><dd>{compressionLabels[movement.compression]}</dd></div>}
           {movement.symlinkReference && <div><dt>Symlink reference</dt><dd>{movement.symlinkReference}</dd></div>}
           <div><dt>Job ID</dt><dd>{movement.jobId}</dd></div>
         </dl>
-        {verified && <p className="lineage-verification">Source and destination SHA-256 checksums match.</p>}
+        {verified && <p className="lineage-verification">{movement.compression ? 'The file inside the compressed archive matches the original.'
+          : 'Source and destination SHA-256 checksums match.'}</p>}
         {movement.archiveRemoved && <p>S3 copy removed after verification.</p>}
         {movement.error && <p className="lineage-error">{movement.error}</p>}
       </>}
@@ -74,10 +77,12 @@ export default function FileLineage({ file, source, locations, navigate }: {
   const [expanded, setExpanded] = useState<number>()
   const records = useRef<HTMLDivElement>(null)
   const headingId = useId()
-  const history = useQuery({ queryKey: [...queryKeys.files, 'lineage', source.id, file.relativePath, page],
+  // Files are recorded as moving into the compressed file in the bucket, not to the link.
+  const historyId = isPacked(file) && file.targetConnectionId ? file.targetConnectionId : source.id
+  const history = useQuery({ queryKey: [...queryKeys.files, 'lineage', historyId, file.relativePath, page],
     meta: { errorTitle: 'Could not load file lineage' },
     placeholderData: keepPreviousData,
-    queryFn: ({ signal }) => catalogService.getLineage(source.id, file.relativePath, page, signal) })
+    queryFn: ({ signal }) => catalogService.getLineage(historyId, file.relativePath, page, signal) })
 
   function goToPage(next: number) {
     if (next === page) return

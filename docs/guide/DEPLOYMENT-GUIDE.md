@@ -958,6 +958,38 @@ Koonj uses PostgreSQL for job status, file and folder reservations, and pending 
 - Pause and stop allow active files to finish. Paused and stopped jobs release their reservations after writes finish. Resume and retry reacquire paths and can return 409 if another job reserved them in the meantime.
 - Distributed interactive recall returns the provider's estimate when S3 is restoring a cold object. The same job retains its paths and polls again through RabbitMQ without occupying a worker slot while waiting. Bulk recall retains its existing per-file result for a cold object and can be retried later.
 
+### Compress and archive
+
+Archive can pack each selected file or folder into one ZIP or TAR.GZ file. Choose **Compression** in the archive dialog, or
+send `"compression": "ZIP"` or `"TAR_GZ"` to `POST /api/v1/transfers/archive`. It is off by default.
+
+| Selection | Archived as | Purge leaves on the source |
+| --- | --- | --- |
+| `logs/big.log` | `logs/big.log.zip` | A link `logs/big.log.zip` in place of the file |
+| `projects/2019/` | `projects/2019.zip` | A link `projects/2019.zip` in place of the folder |
+
+- Koonj unpacks the stored archive and compares every file with its original before Purge removes anything. Files that change
+  or appear while the job runs are kept, and the execution log lists them. Submit the same purge again to finish an
+  interrupted clean-up.
+- An archive with different contents is never overwritten. Rename the source, or remove the old object, to archive it again.
+- Recall restores the compressed file. **Unzip after recall** (`"extract": true`) puts the original files back and removes the
+  compressed one. It needs free space for both, and stops before recalling if a different file is in the way.
+- Files inside cannot be recalled one at a time or found by catalog search. **Contents** in the file details lists them.
+- Purge changes paths, so applications and FUSE users that open the original path no longer find it. Use Purge without
+  compression to keep paths working.
+- Existing links in a folder are left in place. Permissions and owners are not stored. Modified times are stored in the
+  archive, but not set again when Koonj extracts it.
+- One archive holds up to 100,000 files. Media, Office files and other compressed formats barely shrink, although packing many
+  small files still saves requests and minimum-size charges.
+- Koonj reads the source twice, first to learn the compressed size and then to upload, so no scratch disk is needed.
+  Each server or worker compresses at most half as many archives at once as it has processor cores.
+- Emptied folders are removed on `local`, `smb` and `sftp` storage whose connector is built for connector API 1.3 or later. Upgrade an
+  older installed bundle, or empty folders stay behind.
+
+When upgrading, let running jobs finish and upgrade API replicas and transfer workers together. Older workers cannot read
+the new job settings. The release adds nullable columns to `file_metadata` and `file_movements`, which
+`KOONJ_DDL_AUTO=update` creates.
+
 ### Enable distributed transfers
 
 1. For an upgrade, stop accepting work on the old release, let pending and running work finish, and stop all old instances. Keep paused jobs for users to resume through the new version. If a prior instance was interrupted, reconcile storage and those jobs before switching modes. For an existing database using `KOONJ_DDL_AUTO=validate`, apply `../../deploy/migrations/transfer-dispatch.sql` before starting the new release. With `update`, start one server to update the schema before adding replicas.

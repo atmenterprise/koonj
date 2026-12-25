@@ -3,7 +3,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExt
 import { columnVisibilityFeature, createColumnHelper, flexRender, tableFeatures, useTable, type ColumnVisibilityState } from '@tanstack/react-table'
 import { useScanMutation } from '../../api/hooks/mutations'
 import { useActiveArchives, useCatalogSnapshot, useCatalogLocations, useTemperaturePolicy, useTransferJobs } from '../../api/hooks/queries'
-import { connectorLabel, folderTree, isActiveJob, isObjectStorage, stateLabels, type FolderNode } from '../../api/mappers'
+import { connectorLabel, folderTree, isActiveJob, isObjectStorage, isPacked, compressionLabels, fileStateLabel, type FolderNode } from '../../api/mappers'
 import type { CatalogMetadataTarget, ConnectorRef, FileMetadataDTO } from '../../api/types'
 import { usePermissions } from '../../auth/WorkspacePermissions'
 import { ApiPageState } from '../../shared/ui/ApiPageState'
@@ -202,7 +202,7 @@ export default function StorageBrowserPage({ initialConnection, initialEntry, in
       switch (column) {
         case 'name': return entry.kind === 'folder' ? entry.node.name : entry.file.fileName
         case 'size': return entry.kind === 'folder' ? totalsByFolder.get(entry.node.prefix)?.sizeBytes : file && (file.entryType === 'SYMLINK' ? 0 : file.sizeBytes)
-        case 'state': return file ? stateLabels[file.storageState] : undefined
+        case 'state': return file ? fileStateLabel(file) : undefined
         case 'temperature': {
           const temperature = temperatureOf(lastActivity(file), temperaturePolicy)
           return temperature ? { COLD: 0, WARM: 1, HOT: 2 }[temperature] : undefined
@@ -383,17 +383,18 @@ export default function StorageBrowserPage({ initialConnection, initialEntry, in
             <span className="truncate">{file.fileName}</span>
           </span>
           {symlink && <Badge tone="blue" className="shrink-0">Symlink</Badge>}
+          {isPacked(file) && <Badge className="shrink-0">{compressionLabels[file.compression]}</Badge>}
           {archiveIndicators.filePaths.has(file.relativePath) && <ArchiveSpinner />}
         </span>
       } }),
     catalogColumn.display({ id: 'size', meta: { width: '84px', label: catalogColumns.size }, header: () => sortHeader('size', 'end'),
       cell: ({ row: { original: entry } }) => <span role="cell" className="text-right text-muted-foreground tabular-nums">{entry.kind === 'folder'
         ? bytes(totalsByFolder.get(entry.node.prefix)?.sizeBytes ?? 0) : entry.file.entryType === 'SYMLINK' ? '0B' : bytes(entry.file.sizeBytes)}</span> }),
-    catalogColumn.display({ id: 'state', meta: { width: '140px', label: catalogColumns.state }, header: () => sortHeader('state'), cell: ({ row: { original: entry } }) => {
+    catalogColumn.display({ id: 'state', meta: { width: '168px', label: catalogColumns.state }, header: () => sortHeader('state'), cell: ({ row: { original: entry } }) => {
       if (entry.kind === 'folder') return <span role="cell" className="text-muted-foreground">—</span>
       const { file } = entry
       const archived = file.storageState === 'ARCHIVED'
-      const stateLabel = stateLabels[file.storageState]
+      const stateLabel = fileStateLabel(file)
       const storageClass = file.s3StorageClass
       const label = archived && storageClass ? stateLabel + ' · ' + (storageName[storageClass] ?? storageClass) : stateLabel
       return <span role="cell" className="catalog-file-state min-w-0" title={label}>

@@ -52,6 +52,10 @@ public class FileMovement {
     private long sizeBytes;
     @Column(nullable = false)
     private boolean archiveRemoved;
+    /** Set on files that moved into or out of a packed file. */
+    @Convert(converter = Compression.Name.class)
+    @Column(length = 16)
+    private Compression compression;
     @Column(columnDefinition = "text")
     private String error;
 }

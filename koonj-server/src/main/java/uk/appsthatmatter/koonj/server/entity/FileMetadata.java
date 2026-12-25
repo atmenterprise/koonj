@@ -51,6 +51,14 @@ public class FileMetadata {
     /** The access time Koonj's own last read left on the file, which scans ignore. */
     private Instant koonjAccessedAt;
     private Instant archivedAt;
+    /** Set on packed files, links to them, and originals whose archive copy is inside one. */
+    @Convert(converter = Compression.Name.class)
+    @Column(length = 16)
+    private Compression compression;
+    /** Total size of the files in a packed file, before compression. */
+    private Long originalSizeBytes;
+    /** Number of files in a packed file. */
+    private Integer entryCount;
     @Column(columnDefinition = "text")
     private String errorMessage;
 }

@@ -14,6 +14,7 @@ import uk.appsthatmatter.koonj.server.connectorruntime.LegacyProviders;
 import uk.appsthatmatter.koonj.server.connector.StoragePaths;
 import uk.appsthatmatter.koonj.server.dto.TransferRequest;
 import uk.appsthatmatter.koonj.server.entity.ArchiveMode;
+import uk.appsthatmatter.koonj.server.entity.Compression;
 import uk.appsthatmatter.koonj.server.entity.Project;
 import uk.appsthatmatter.koonj.server.entity.ProviderType;
 import uk.appsthatmatter.koonj.server.entity.StorageConnection;
@@ -123,6 +124,59 @@ class TransferRabbitIntegrationTest {
             } finally {
                 gate.release().countDown();
             }
+        }
+    }
+
+    @Test
+    void compressesAndExtractsAFolderOnAWorker() throws Exception {
+        var folder = Files.createDirectories(root.resolve("year/nested"));
+        Files.writeString(folder.resolve("report"), "yearly report");
+        try (var api = application(false); var worker = application(true)) {
+            var local = connection(api, ProviderType.LOCAL, root.toString());
+            var bucket = connection(api, ProviderType.MINIO, "transfer-" + UUID.randomUUID());
+            var transfers = api.getBean(FileTransferService.class);
+            var jobs = api.getBean(TransferJobRepository.class);
+            var archive = transfers.submit(ARCHIVE, new TransferRequest(local.getId(), bucket.getId(), List.of("year/"), null, null,
+                    ArchiveMode.PURGE, false, null, Compression.TAR_GZ, false));
+            await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> {
+                var job = jobs.findById(archive.id()).orElseThrow();
+                assertThat(job.getStatus()).as(job.getDetails()).isEqualTo(COMPLETED);
+            });
+            assertThat(root.resolve("year")).doesNotExist();
+            assertThat(root.resolve("year.tar.gz")).isSymbolicLink();
+            var link = api.getBean(FileMetadataRepository.class)
+                    .findByConnectionIdAndRelativePath(local.getId(), "year.tar.gz").orElseThrow();
+            assertThat(api.getBean(FileLineageService.class).contents(
+                    worker.getBean(CatalogScanService.class).get(link.getId()), 0, 10).content())
+                    .singleElement().satisfies(entry -> assertThat(entry.path()).isEqualTo("year/nested/report"));
+
+            var recall = transfers.submit(RECALL, new TransferRequest(bucket.getId(), local.getId(), null, List.of(link.getId()), null,
+                    null, true, null, null, true));
+            await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> {
+                var job = jobs.findById(recall.id()).orElseThrow();
+                assertThat(job.getStatus()).as(job.getDetails()).isEqualTo(COMPLETED);
+            });
+            assertThat(folder.resolve("report")).hasContent("yearly report");
+            assertThat(root.resolve("year.tar.gz")).doesNotExist();
+            assertThat(OBJECTS.objects).doesNotContainKey("year.tar.gz");
+        }
+    }
+
+    @Test
+    void storesFormatsWithoutConstraintsAndLoadsPlansFromBeforeCompression() {
+        try (var api = application(false)) {
+            var local = connection(api, ProviderType.LOCAL, root.toString());
+            var bucket = connection(api, ProviderType.MINIO, "transfer-" + UUID.randomUUID());
+            var job = api.getBean(FileTransferService.class).submit(ARCHIVE, request(local, bucket, "old", ArchiveMode.COPY));
+            var jdbc = api.getBean(org.springframework.jdbc.core.JdbcTemplate.class);
+            assertThat(jdbc.update("update transfer_jobs set plan = plan - 'compression' - 'extract' where id = ?", job.id())).isOne();
+            var plan = api.getBean(TransferJobRepository.class).findById(job.id()).orElseThrow().getPlan();
+            assertThat(plan.compression()).isNull();
+            assertThat(plan.extract()).isFalse();
+            api.getBean(JobService.class).control(job.id(), JobService.Action.STOP, true);
+            // Hibernate never widens the check constraint it creates for an enum column.
+            assertThat(jdbc.queryForList("select pg_get_constraintdef(oid) from pg_constraint where contype = 'c'", String.class))
+                    .isNotEmpty().noneMatch(check -> check.contains("TAR_GZ"));
         }
     }
 

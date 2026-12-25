@@ -83,6 +83,9 @@ public interface StorageConnector {
 
     void deleteFile(StorageConnection config, String relativePath) throws IOException;
 
+    /** Deletes a directory without content. Returns false when it was kept or the connector cannot delete directories. */
+    boolean deleteEmptyDirectory(StorageConnection config, String relativePath) throws IOException;
+
     @FunctionalInterface
     interface RestoreCommit {
         void run() throws IOException;

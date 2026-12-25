@@ -67,6 +67,14 @@ public class CatalogController {
     @PreAuthorize(PermissionRules.CATALOG_VIEW)
     public FileResponse get(@PathVariable UUID fileId) { return catalog.get(fileId); }
 
+    @GetMapping("/files/{fileId}/contents")
+    @Operation(summary = "List the files inside a compressed archive", description = "Paths, sizes and SHA-256 checksums recorded when Koonj packed the file. Empty for other files.")
+    @PreAuthorize(PermissionRules.CATALOG_VIEW)
+    public PageResponse<BundleEntryResponse> contents(@PathVariable UUID fileId, @RequestParam(defaultValue = "0") @Min(0) int page,
+            @RequestParam(defaultValue = "50") @Min(1) @Max(200) int size) {
+        return lineage.contents(catalog.get(fileId), page, size);
+    }
+
     @GetMapping("/files/{fileId}/attributes")
     @PreAuthorize(PermissionRules.CATALOG_VIEW)
     public FileAttributes attributes(@PathVariable UUID fileId) { return catalog.attributes(fileId); }

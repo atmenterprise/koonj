@@ -108,6 +108,10 @@ class McpIntegrationTest {
                 assertThat(denied.path("content").get(0).path("text").asText())
                         .isEqualTo("Permission denied: Required permission [TRANSFER_RUN] missing.");
 
+                assertThat(admin.tools().toString()).contains("\"compression\"", "TAR_GZ", "\"extract\"");
+                assertThat(admin.call("queue_archive", Map.of("sourceConnectionId", location.getId(), "targetConnectionId", location.getId(),
+                        "paths", java.util.List.of("film.mov"), "compression", "RAR")).toString()).contains("compression");
+
                 var page = payload(viewer.call("search_catalog_files", Map.of("storageState", "HOT", "pathPrefix", "film")));
                 assertThat(page.path("items")).hasSize(1);
                 assertThat(page.path("items").get(0).path("connectionId").asText()).isEqualTo(location.getId().toString());

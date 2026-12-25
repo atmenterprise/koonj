@@ -118,13 +118,16 @@ public class McpTools {
                     return lineage.forFile(connection, args.text("path"), args.integer("page", 0), args.integer("limit", 20));
                 }, CONNECTION, text("path", true, 2048), PAGE, LIMIT);
         tool("queue_archive", "Queue files or folders for a verified S3 archive. Supply paths, fileIds, or both. "
-                        + "COPY keeps the originals. PURGE replaces them with links and requires TRANSFER_PURGE.", TRANSFER_RUN,
+                        + "COPY keeps the originals. PURGE replaces them with links and requires TRANSFER_PURGE. "
+                        + "compression packs each selected file or folder into one file, such as docs/2019.zip for docs/2019/.", TRANSFER_RUN,
                 (args, grants) -> queue(TransferJob.Operation.ARCHIVE, args, grants), SOURCE, TARGET, PATHS, FILES,
-                choices("mode", "COPY", "PURGE"), text("storageClass", false, 64));
+                choices("mode", "COPY", "PURGE"), text("storageClass", false, 64),
+                choices("compression", Arrays.stream(Compression.values()).map(Enum::name).toArray(String[]::new)));
         tool("queue_recall", "Queue a verified recall from S3 to mounted storage. Supply object paths, fileIds, "
-                        + "or mounted targetFolderPaths ending in /. S3 copies are retained.", TRANSFER_RUN,
+                        + "or mounted targetFolderPaths ending in /. S3 copies are retained. "
+                        + "extract YES unpacks files that Koonj compressed.", TRANSFER_RUN,
                 (args, grants) -> queue(TransferJob.Operation.RECALL, args, grants), SOURCE, TARGET, PATHS, FILES,
-                array(text("targetFolderPaths", false, 2048)));
+                array(text("targetFolderPaths", false, 2048)), choices("extract", "YES", "NO"));
         tool("sync_recall_file", "Recall one file within 1 to 60 seconds. A cold object may return an estimated ready time.",
                 TRANSFER_RUN, (args, grants) -> transfers.recallSync(args.uuid("fileId"), args.integer("timeoutSeconds", 60)),
                 FILE, integer("timeoutSeconds", 1, 60, 60));
@@ -264,9 +267,11 @@ public class McpTools {
         String mode = args.text("mode");
         ArchiveMode archiveMode = mode == null ? ArchiveMode.COPY : ArchiveMode.valueOf(mode);
         if (archiveMode == ArchiveMode.PURGE) require(grants, TRANSFER_PURGE);
+        String compression = args.text("compression");
         var request = new TransferRequest(args.uuid("sourceConnectionId"), args.uuid("targetConnectionId"),
                 args.strings("paths"), args.strings("fileIds").stream().map(UUID::fromString).toList(),
-                args.text("storageClass"), archiveMode, false, args.strings("targetFolderPaths"));
+                args.text("storageClass"), archiveMode, false, args.strings("targetFolderPaths"),
+                compression == null ? null : Compression.valueOf(compression), "YES".equals(args.text("extract")));
         return queued(transfers.submit(operation, request));
     }
 

@@ -185,5 +185,10 @@ public class StorageConnectors {
         public void deleteFile(StorageConnection config, String relativePath) throws IOException {
             call(config, connector -> { connector.delete(relativePath); return null; });
         }
+
+        @Override
+        public boolean deleteEmptyDirectory(StorageConnection config, String relativePath) throws IOException {
+            return call(config, connector -> connector.deleteEmptyDirectory(relativePath));
+        }
     }
 }
