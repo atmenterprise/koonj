@@ -60,6 +60,8 @@ public class TransferJob {
     private TransferPlan plan;
     private UUID interactiveFileId;
     private Instant recallReadyAt;
+    /** Set while the job waits for a connection that blocks transfers. Its status is PENDING. */
+    private Instant heldUntil;
     private UUID dispatchGeneration;
     private Instant dispatchAfter;
     private String dispatchPool;

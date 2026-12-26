@@ -11,6 +11,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 /** One producer enumerates storage while a bounded window of file transfers runs concurrently. */
 final class TransferBatch implements AutoCloseable, TransferSink {
@@ -24,6 +25,7 @@ final class TransferBatch implements AutoCloseable, TransferSink {
     private final JobService jobs;
     private final TransferJob job;
     private final JobService.HandledPaths handled;
+    private final TransferThrottle throttle;
     private final int maxFiles;
     private final long byteBudget;
     private int active;
@@ -37,9 +39,10 @@ final class TransferBatch implements AutoCloseable, TransferSink {
     private long plannedBytes;
 
     /** The planned counts come from counting the selection first, so totals only change when storage changes meanwhile. */
-    TransferBatch(JobService jobs, TransferJob job, int maxFiles, long byteBudget, JobService.HandledPaths handled,
+    TransferBatch(JobService jobs, TransferThrottle throttle, TransferJob job, int maxFiles, long byteBudget, JobService.HandledPaths handled,
                   int plannedFiles, long plannedBytes) {
         this.jobs = jobs;
+        this.throttle = throttle;
         this.plannedFiles = plannedFiles;
         this.plannedBytes = plannedBytes;
         this.job = job;
@@ -80,19 +83,48 @@ final class TransferBatch implements AutoCloseable, TransferSink {
                 reap();
                 jobs.checkpoint(job);
             }
-            jobs.beginFile(job, file.path());
-            UUID projectId = job.getProjectId();
-            completed.submit(() -> ProjectScope.call(projectId, () -> {
-                try {
-                    return new Result(file.path(), weight, file.transfer().run(), file.size(), null);
-                } catch (IOException | RuntimeException failure) {
-                    return new Result(file.path(), weight, 0, file.size(), StorageErrors.describe(failure));
-                }
-            }));
+            var slot = slot();
+            try {
+                jobs.beginFile(job, file.path());
+                UUID projectId = job.getProjectId();
+                completed.submit(() -> ProjectScope.call(projectId, () -> {
+                    try {
+                        return new Result(file.path(), weight, file.transfer().run(), file.size(), null);
+                    } catch (IOException | RuntimeException failure) {
+                        return new Result(file.path(), weight, 0, file.size(), StorageErrors.describe(failure));
+                    } finally {
+                        throttle.release(slot);
+                    }
+                }));
+            } catch (RuntimeException failure) {
+                throttle.release(slot);
+                throw failure;
+            }
             active++;
             activeBytes += weight;
         }
         discovered.clear();
+    }
+
+    /** Waits until the file limits of both connections leave room for one more file. */
+    private TransferThrottle.Slot slot() {
+        while (true) {
+            jobs.checkpoint(job);
+            jobs.requireOpen(job);
+            var slot = throttle.acquire(job);
+            if (slot != null) return slot;
+            if (active > 0) {
+                reap();
+                continue;
+            }
+            jobs.runWaitingInteractiveJobs();
+            try {
+                TimeUnit.SECONDS.sleep(1);
+            } catch (InterruptedException failure) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Interrupted while waiting for a file limit", failure);
+            }
+        }
     }
 
     /** Uses the counted totals first and only grows them for items that appeared after counting. */

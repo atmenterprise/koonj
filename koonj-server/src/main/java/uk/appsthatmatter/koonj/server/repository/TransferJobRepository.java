@@ -48,7 +48,7 @@ public interface TransferJobRepository extends JpaRepository<TransferJob, UUID> 
     @Query("""
             select min(j.createdAt) from TransferJob j
             where j.status = uk.appsthatmatter.koonj.server.entity.TransferJob.Status.PENDING
-              and j.dispatchGeneration is not null and j.recallReadyAt is null
+              and j.dispatchGeneration is not null and j.recallReadyAt is null and j.heldUntil is null
             """)
     Instant oldestWaitingTransfer();
 
@@ -102,7 +102,7 @@ public interface TransferJobRepository extends JpaRepository<TransferJob, UUID> 
 
     @Modifying
     @Query("""
-            update TransferJob j set j.status = :status, j.completedAt = :finished, j.details = :details
+            update TransferJob j set j.status = :status, j.completedAt = :finished, j.details = :details, j.heldUntil = null
             where j.status in :active
             """)
     int finishInterrupted(TransferJob.Status status, Instant finished, String details,

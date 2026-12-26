@@ -1,5 +1,5 @@
 import { apiClient } from '../client'
-import type { AuthOptions, ConnectionHealthDTO, ConnectionHealthStatusDTO, CreateConnectionRequest, StorageConnectionDTO, StorageCredentialInput, StorageLocationStatusDTO, StorageUsageDTO } from '../types'
+import type { AuthOptions, ConnectionHealthDTO, ConnectionHealthStatusDTO, CreateConnectionRequest, StorageConnectionDTO, StorageCredentialInput, StorageLocationStatusDTO, StorageUsageDTO, TransferLimitsDTO, TransferLimitsRequest } from '../types'
 
 export const connectionService = {
   async getAuthOptions(signal?: AbortSignal) {
@@ -32,6 +32,12 @@ export const connectionService = {
   },
   async updateConnection(id: string, payload: CreateConnectionRequest, signal?: AbortSignal) {
     return (await apiClient.put<StorageConnectionDTO>(`/connections/${id}`, payload, { signal })).data
+  },
+  async getTransferLimits(signal?: AbortSignal) {
+    return (await apiClient.get<TransferLimitsDTO[]>('/connections/transfer-limits', { signal })).data
+  },
+  async saveTransferLimits(id: string, limits: TransferLimitsRequest) {
+    return (await apiClient.put<TransferLimitsDTO>(`/connections/${id}/transfer-limits`, limits)).data
   },
   async rotateCredential(id: string, input: StorageCredentialInput) {
     return (await apiClient.put<StorageConnectionDTO>(`/connections/${id}/credentials`, input)).data

@@ -15,6 +15,7 @@ import uk.appsthatmatter.koonj.server.security.RolePermissions;
 import uk.appsthatmatter.koonj.server.service.CatalogSyncService;
 import uk.appsthatmatter.koonj.server.service.ConnectionHealthService;
 import uk.appsthatmatter.koonj.server.service.ConnectionService;
+import uk.appsthatmatter.koonj.server.service.TransferLimitsService;
 
 import java.util.List;
 import java.util.Map;
@@ -27,13 +28,15 @@ public class ConnectionController {
     private final ConnectionHealthService health;
     private final CatalogSyncService sync;
     private final RolePermissions permissions;
+    private final TransferLimitsService transferLimits;
 
     public ConnectionController(ConnectionService connections, ConnectionHealthService health, CatalogSyncService sync,
-                                RolePermissions permissions) {
+                                RolePermissions permissions, TransferLimitsService transferLimits) {
         this.connections = connections;
         this.health = health;
         this.sync = sync;
         this.permissions = permissions;
+        this.transferLimits = transferLimits;
     }
 
     @PostMapping({"", "/"})
@@ -111,6 +114,18 @@ public class ConnectionController {
     @PreAuthorize(PermissionRules.STORAGE_MANAGE)
     public ConnectionResponse update(@PathVariable UUID id, @Valid @RequestBody ConnectionRequest request) {
         return connections.update(id, request);
+    }
+
+    @GetMapping("/transfer-limits")
+    @Operation(summary = "List transfer windows", description = "Return the connections that limit or block bulk transfers at set hours, and what applies now.")
+    @PreAuthorize(PermissionRules.TRANSFER_LIMITS_VIEW)
+    public List<TransferLimitsResponse> transferLimits() { return transferLimits.list(); }
+
+    @PutMapping("/{id}/transfer-limits")
+    @Operation(summary = "Set transfer windows", description = "Replace the hours that limit or block bulk transfers on a connection. No windows removes them. Recalls that a user waits for are not limited.")
+    @PreAuthorize(PermissionRules.STORAGE_MANAGE)
+    public TransferLimitsResponse updateTransferLimits(@PathVariable UUID id, @Valid @RequestBody TransferLimitsRequest request) {
+        return transferLimits.save(id, request);
     }
 
     @PutMapping("/{id}/credentials")

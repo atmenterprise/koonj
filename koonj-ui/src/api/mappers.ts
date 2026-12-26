@@ -16,6 +16,16 @@ export function connectorLabel(location: Pick<ConnectorRef, 'presetName' | 'conn
   return location.presetName ?? location.connectorId ?? 'Unknown storage'
 }
 
+/** What a pending job waits for, in the viewer's time zone. */
+export function queuedLabel(job: Pick<TransferJobDTO, 'heldUntil'>, now = new Date()) {
+  if (!job.heldUntil) return 'Queued'
+  const until = new Date(job.heldUntil)
+  // The window has ended, but another transfer can still use the same files.
+  if (until <= now) return 'Waiting for storage'
+  return 'Waiting until ' + new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit',
+    ...(until.toDateString() === now.toDateString() ? {} : { weekday: 'short' }) }).format(until)
+}
+
 export function isActiveJob(job: TransferJobDTO) {
   return ['PENDING', 'RUNNING', 'PAUSING', 'STOPPING'].includes(job.status)
 }

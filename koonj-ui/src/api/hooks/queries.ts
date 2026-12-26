@@ -11,6 +11,7 @@ import type { ArchivePreviewParams, CatalogParams, ConnectionHealthStatusDTO, In
 
 export const queryKeys = {
   connections: ['connections'] as const,
+  transferLimits: ['transfer-limits'] as const,
   connectionHealth: ['connection-health'] as const,
   connectionCheck: ['connection-check'] as const,
   catalogLocations: ['catalog', 'locations'] as const,
@@ -32,6 +33,12 @@ export function useConnectors(enabledOnly = false) {
 export function useConnections() {
   return useQuery({ queryKey: queryKeys.connections, meta: { errorTitle: 'Could not load storage connections' },
     queryFn: ({ signal }) => connectionService.getConnections(signal) })
+}
+
+/** Refreshed each minute, because what applies changes with the clock. */
+export function useTransferLimits() {
+  return useQuery({ queryKey: queryKeys.transferLimits, refetchInterval: 60_000, meta: { errorTitle: 'Could not load transfer windows' },
+    queryFn: ({ signal }) => connectionService.getTransferLimits(signal) })
 }
 
 export function useStorageLocations() {

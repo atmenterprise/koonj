@@ -13,6 +13,7 @@ import uk.appsthatmatter.koonj.server.KoonjServerApplication;
 import uk.appsthatmatter.koonj.server.connectorruntime.LegacyProviders;
 import uk.appsthatmatter.koonj.server.connector.StoragePaths;
 import uk.appsthatmatter.koonj.server.dto.PolicyRequest;
+import uk.appsthatmatter.koonj.server.dto.TransferLimitsRequest;
 import uk.appsthatmatter.koonj.server.dto.TransferRequest;
 import uk.appsthatmatter.koonj.server.entity.ArchiveMode;
 import uk.appsthatmatter.koonj.server.entity.Compression;
@@ -205,8 +206,101 @@ class TransferRabbitIntegrationTest {
         }
     }
 
-    private static ConfigurableApplicationContext application(boolean worker) {
-        return new SpringApplicationBuilder(KoonjServerApplication.class, Connectors.class).run(
+    @Test
+    void sharesLimitsBetweenWorkersAndHoldsBlockedJobs() throws Exception {
+        for (String folder : List.of("one", "two")) {
+            Files.createDirectories(root.resolve(folder));
+            for (int index = 0; index < 4; index++) Files.write(root.resolve(folder).resolve("" + index), new byte[500_000]);
+        }
+        try (var api = application(false)) {
+            var local = connection(api, ProviderType.LOCAL, root.toString());
+            var bucket = connection(api, ProviderType.MINIO, "transfer-" + UUID.randomUUID());
+            var limits = api.getBean(TransferLimitsService.class);
+            var transfers = api.getBean(FileTransferService.class);
+            var jobs = api.getBean(TransferJobRepository.class);
+            var jdbc = api.getBean(org.springframework.jdbc.core.JdbcTemplate.class);
+            limits.save(local.getId(), TransferLimitsIntegrationTest.always(3, null));
+            // Left behind by an attempt that ended.
+            jdbc.update("insert into transfer_file_slots (id, connection_id, worker_attempt) values (?, ?, ?)",
+                    UUID.randomUUID(), local.getId(), UUID.randomUUID());
+            var gate = OBJECTS.blockRead(StoragePaths.ARCHIVE_STAGING_PREFIX, 3, Duration.ofSeconds(30));
+            var first = transfers.submit(ARCHIVE, request(local, bucket, "one/", ArchiveMode.COPY)).id();
+            var second = transfers.submit(ARCHIVE, request(local, bucket, "two/", ArchiveMode.COPY)).id();
+            try (var worker = application(true, "--koonj.transfer.rabbit.background-workers=1");
+                 var replica = application(true, "--koonj.transfer.rabbit.background-workers=1")) {
+                try {
+                    await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> {
+                        assertThat(jobs.findById(first).orElseThrow().getStatus()).isEqualTo(RUNNING);
+                        assertThat(jobs.findById(second).orElseThrow().getStatus()).isEqualTo(RUNNING);
+                    });
+                    assertThat(jobs.findById(first).orElseThrow().getWorkerInstance())
+                            .isNotEqualTo(jobs.findById(second).orElseThrow().getWorkerInstance());
+                    gate.awaitRead();
+                    Thread.sleep(1_500);
+                    int copying = 0;
+                    for (var context : List.of(worker, replica)) {
+                        for (var id : List.of(first, second)) copying += context.getBean(JobService.class).activePaths(id).size();
+                    }
+                    assertThat(copying).isEqualTo(3);
+                    assertThat(jdbc.queryForObject("select count(*) from transfer_file_slots where connection_id = ?", Integer.class, local.getId()))
+                            .isEqualTo(3);
+                } finally {
+                    gate.release().countDown();
+                }
+                for (var id : List.of(first, second)) {
+                    await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> {
+                        var job = jobs.findById(id).orElseThrow();
+                        assertThat(job.getStatus()).as(job.getDetails()).isEqualTo(COMPLETED);
+                    });
+                }
+
+                // 4 MB from two processes at 2 MB/s.
+                limits.save(local.getId(), TransferLimitsIntegrationTest.always(null, 2_000_000L));
+                for (var context : List.of(worker, replica)) context.getBean(TransferThrottle.class).reload(local.getId());
+                Instant start = Instant.now();
+                var streams = List.of(worker, replica).stream().map(context -> java.util.concurrent.CompletableFuture.runAsync(() -> {
+                    try {
+                        var connector = new ThrottledConnector(context.getBean(
+                                uk.appsthatmatter.koonj.server.connectorruntime.StorageConnectors.class).resolve(local),
+                                context.getBean(TransferThrottle.class));
+                        for (int index = 0; index < 4; index++) {
+                            try (var stream = connector.openReadStream(local, "one/" + index)) {
+                                stream.transferTo(java.io.OutputStream.nullOutputStream());
+                            }
+                        }
+                    } catch (java.io.IOException failure) {
+                        throw new java.io.UncheckedIOException(failure);
+                    }
+                })).toList();
+                streams.forEach(java.util.concurrent.CompletableFuture::join);
+                assertThat(Duration.between(start, Instant.now())).isBetween(Duration.ofMillis(1_900), Duration.ofMillis(3_500));
+
+                limits.save(local.getId(), TransferLimitsIntegrationTest.blockedNow());
+                for (var context : List.of(worker, replica)) context.getBean(TransferThrottle.class).reload(local.getId());
+                Files.write(root.resolve("three"), new byte[10]);
+                var third = transfers.submit(ARCHIVE, request(local, bucket, "three", ArchiveMode.COPY)).id();
+                await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                        assertThat(jobs.findById(third).orElseThrow().getHeldUntil()).isNotNull());
+                var held = jobs.findById(third).orElseThrow();
+                assertThat(held.getStatus()).isEqualTo(PENDING);
+                assertThat(held.getWorkerAttempt()).isNull();
+                assertThat(held.getDispatchAfter()).isNotNull();
+                assertThat(api.getBean(TransferReservationRepository.class).findByJobId(third)).isEmpty();
+                limits.save(local.getId(), new TransferLimitsRequest("UTC", List.of()));
+                for (var context : List.of(worker, replica)) context.getBean(TransferThrottle.class).reload(local.getId());
+                await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> {
+                    var job = jobs.findById(third).orElseThrow();
+                    assertThat(job.getStatus()).as(job.getDetails()).isEqualTo(COMPLETED);
+                    assertThat(job.getHeldUntil()).isNull();
+                });
+            } finally {
+                gate.release().countDown();
+            }
+        }
+    }
+
+    private static ConfigurableApplicationContext application(boolean worker, String... settings) {
+        return new SpringApplicationBuilder(KoonjServerApplication.class, Connectors.class).run(java.util.stream.Stream.concat(java.util.stream.Stream.of(
                 "--server.port=0", "--spring.jpa.hibernate.ddl-auto=update",
                 "--spring.datasource.url=" + System.getenv("KOONJ_TRANSFER_IT_POSTGRES_URL"),
                 "--spring.datasource.username=" + System.getenv().getOrDefault("KOONJ_TRANSFER_IT_USERNAME", "transfer_test"),
@@ -217,7 +311,8 @@ class TransferRabbitIntegrationTest {
                 "--spring.rabbitmq.password=" + System.getenv().getOrDefault("KOONJ_TRANSFER_IT_RABBIT_PASSWORD", "transfer_test"),
                 "--spring.rabbitmq.virtual-host=" + System.getenv().getOrDefault("KOONJ_TRANSFER_IT_RABBIT_VHOST", "transfer_test"),
                 "--koonj.transfer.rabbit.enabled=true", "--koonj.transfer.rabbit.worker-enabled=" + worker,
-                "--koonj.transfer.rabbit.relay-enabled=" + worker, "--koonj.transfer.rabbit.cold-poll=1s", "--koonj.policies.check-cron=* * * * * *");
+                "--koonj.transfer.rabbit.relay-enabled=" + worker, "--koonj.transfer.rabbit.cold-poll=1s", "--koonj.policies.check-cron=* * * * * *",
+                "--koonj.transfer.hold-recheck=1s"), java.util.stream.Stream.of(settings)).toArray(String[]::new));
     }
 
     private static StorageConnection connection(ConfigurableApplicationContext context, ProviderType provider, String path) {

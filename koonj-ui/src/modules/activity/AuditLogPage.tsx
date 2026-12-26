@@ -3,7 +3,7 @@ import { createColumnHelper, tableFeatures, useTable } from '@tanstack/react-tab
 import { DataTable } from '../../components/ui/data-table'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { jobHistoryKey, queryKeys, useCatalogLocations, useTransferJobs } from '../../api/hooks/queries'
-import { isActiveJob, jobLabels, operationLabels } from '../../api/mappers'
+import { isActiveJob, jobLabels, operationLabels, queuedLabel } from '../../api/mappers'
 import type { JobAction, TransferJobDTO } from '../../api/types'
 import { transferService } from '../../api/services/transferService'
 import { useAuth } from '../../auth/AuthProvider'
@@ -65,7 +65,7 @@ function JobProgress({ job }: { job: TransferJobDTO }) {
   return <div className="activity-progress" data-status={job.status}>
     <div className="activity-progress-caption">
       {running && <span className="activity-progress-spinner"><Icon name="retry" size={12} /></span>}
-      <span>{job.status === 'PENDING' ? 'Queued' : indeterminate ? 'Preparing…' : `${count(job.processedFiles)} / ${count(job.totalFiles)} ${unit}`}</span>
+      <span>{job.status === 'PENDING' ? queuedLabel(job) : indeterminate ? 'Preparing…' : `${count(job.processedFiles)} / ${count(job.totalFiles)} ${unit}`}</span>
       {job.failedFiles > 0 && <span className="ml-auto font-medium text-error">{count(job.failedFiles)} failed</span>}
     </div>
     <div className={`activity-progress-meter${indeterminate ? ' indeterminate' : ''}`}

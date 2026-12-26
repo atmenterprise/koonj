@@ -5,7 +5,7 @@ import { connectionService } from '../services/connectionService'
 import { insightsService } from '../services/insightsService'
 import { policyService } from '../services/policyService'
 import { transferService } from '../services/transferService'
-import type { CreateConnectionRequest, PolicyRequest, TransferJobDTO } from '../types'
+import type { CreateConnectionRequest, PolicyRequest, TransferJobDTO, TransferLimitsRequest } from '../types'
 import { count } from '../../shared/ui/primitives'
 import { jobHistoryKey, queryKeys } from './queries'
 
@@ -128,6 +128,16 @@ export function useDeleteConnection() {
     complete: () => ({ tone: 'success', title: 'Connection deleted' }),
   }, () => connectionService.deleteConnection(id)),
     onSuccess: () => invalidateConnections(client) })
+}
+
+export function useSaveTransferLimits(id: string) {
+  const client = useQueryClient()
+  const { run } = useActivityNotifications()
+  return useMutation({
+    mutationFn: (limits: TransferLimitsRequest) => run({ started: 'Saving transfer windows', failed: 'Could not save transfer windows',
+      complete: () => ({ tone: 'success', title: 'Transfer windows saved' }) }, () => connectionService.saveTransferLimits(id, limits)),
+    onSuccess: () => client.invalidateQueries({ queryKey: queryKeys.transferLimits }),
+  })
 }
 
 export function useTestConnection() {

@@ -277,7 +277,7 @@ public class McpTools {
 
     private record JobStatus(UUID jobId, String status, TransferJob.Operation operation, int totalFiles,
                              int processedFiles, int failedFiles, long totalBytes, long transferredBytes,
-                             String details, PageResponse<JobEventResponse> errors) {}
+                             String details, Instant heldUntil, PageResponse<JobEventResponse> errors) {}
 
     private Object jobStatus(McpArguments args) {
         UUID id = args.uuid("jobId");
@@ -287,7 +287,7 @@ public class McpTools {
                 event.recordedAt(), event.level(), shorten(event.path(), 512), shorten(event.message(), 1024))).toList(),
                 events.page(), events.size(), events.totalElements(), events.totalPages());
         return new JobStatus(id, status(job.status()), job.operation(), job.totalFiles(), job.processedFiles(),
-                job.failedFiles(), job.totalBytes(), job.transferredBytes(), shorten(job.details(), 1024), errors);
+                job.failedFiles(), job.totalBytes(), job.transferredBytes(), shorten(job.details(), 1024), job.heldUntil(), errors);
     }
 
     private Object control(McpArguments args, Set<Permission> grants) {
