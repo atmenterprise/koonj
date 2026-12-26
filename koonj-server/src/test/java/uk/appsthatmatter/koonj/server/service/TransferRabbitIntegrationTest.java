@@ -12,10 +12,13 @@ import org.springframework.web.server.ResponseStatusException;
 import uk.appsthatmatter.koonj.server.KoonjServerApplication;
 import uk.appsthatmatter.koonj.server.connectorruntime.LegacyProviders;
 import uk.appsthatmatter.koonj.server.connector.StoragePaths;
+import uk.appsthatmatter.koonj.server.dto.PolicyRequest;
 import uk.appsthatmatter.koonj.server.dto.TransferRequest;
 import uk.appsthatmatter.koonj.server.entity.ArchiveMode;
 import uk.appsthatmatter.koonj.server.entity.Compression;
 import uk.appsthatmatter.koonj.server.entity.Project;
+import uk.appsthatmatter.koonj.server.entity.PolicyDefinition;
+import uk.appsthatmatter.koonj.server.entity.PolicyRun;
 import uk.appsthatmatter.koonj.server.entity.ProviderType;
 import uk.appsthatmatter.koonj.server.entity.StorageConnection;
 import uk.appsthatmatter.koonj.server.entity.StorageAuthMode;
@@ -163,6 +166,28 @@ class TransferRabbitIntegrationTest {
     }
 
     @Test
+    void runsAPolicyOnAWorker() throws Exception {
+        Files.setLastModifiedTime(Files.writeString(root.resolve("old"), "old report"), java.nio.file.attribute.FileTime.from(Instant.EPOCH));
+        try (var api = application(false); var worker = application(true)) {
+            var local = connection(api, ProviderType.LOCAL, root.toString());
+            var bucket = connection(api, ProviderType.MINIO, "transfer-" + UUID.randomUUID());
+            var policies = api.getBean(PolicyService.class);
+            var policy = policies.create(new PolicyRequest("Distributed", true, new PolicyDefinition(ARCHIVE, local.getId(), bucket.getId(), null, null,
+                    null, null, 90, null, FileActivity.MODIFIED, ArchiveMode.PURGE, null, true, null, null, null, null), "0 0 2 * * *", "UTC"));
+            // The schedulers of both applications continue the run.
+            policies.run(policy.id());
+            await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
+                var run = policies.get(policy.id()).lastRun();
+                assertThat(run.state()).as(run.reason()).isEqualTo(PolicyRun.State.COMPLETED);
+                assertThat(run.succeededFiles()).isEqualTo(1);
+            });
+            assertThat(root.resolve("old")).isSymbolicLink();
+            assertThat(policies.runDetails(policies.get(policy.id()).lastRun().id()).jobs()).hasSize(2);
+            policies.delete(policy.id());
+        }
+    }
+
+    @Test
     void storesFormatsWithoutConstraintsAndLoadsPlansFromBeforeCompression() {
         try (var api = application(false)) {
             var local = connection(api, ProviderType.LOCAL, root.toString());
@@ -192,7 +217,7 @@ class TransferRabbitIntegrationTest {
                 "--spring.rabbitmq.password=" + System.getenv().getOrDefault("KOONJ_TRANSFER_IT_RABBIT_PASSWORD", "transfer_test"),
                 "--spring.rabbitmq.virtual-host=" + System.getenv().getOrDefault("KOONJ_TRANSFER_IT_RABBIT_VHOST", "transfer_test"),
                 "--koonj.transfer.rabbit.enabled=true", "--koonj.transfer.rabbit.worker-enabled=" + worker,
-                "--koonj.transfer.rabbit.relay-enabled=" + worker, "--koonj.transfer.rabbit.cold-poll=1s");
+                "--koonj.transfer.rabbit.relay-enabled=" + worker, "--koonj.transfer.rabbit.cold-poll=1s", "--koonj.policies.check-cron=* * * * * *");
     }
 
     private static StorageConnection connection(ConfigurableApplicationContext context, ProviderType provider, String path) {

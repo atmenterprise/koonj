@@ -17,7 +17,7 @@ import { cn } from '../../lib/utils'
 import { useActivityNotifications } from '../../shared/notifications/ActivityNotifications'
 import { errorDetail } from '../../shared/notifications/activity'
 import { ApiPageState } from '../../shared/ui/ApiPageState'
-import { JobStatusBadge } from '../../shared/ui/feedback'
+import { JobStatusBadge, type Navigate } from '../../shared/ui/feedback'
 import { Avatar, EmptyState, PageHeader, StatStrip, StatusDot, toneSoft } from '../../shared/ui/layout'
 import { Button, Icon, count, date, duration, percent, relativeTime, time } from '../../shared/ui/primitives'
 import { JobDetails } from './JobDetails'
@@ -90,7 +90,7 @@ function elapsed(job: TransferJobDTO) {
   return end === undefined ? undefined : duration(Math.max(0, Math.round((end - Date.parse(job.startedAt)) / 1000)))
 }
 
-export default function AuditLogPage({ initialJob }: { initialJob: string | null }) {
+export default function AuditLogPage({ initialJob, navigate }: { initialJob: string | null; navigate: Navigate }) {
   const { user } = useAuth()
   const { can } = usePermissions()
   const canBrowse = can('CATALOG_VIEW')
@@ -263,7 +263,7 @@ export default function AuditLogPage({ initialJob }: { initialJob: string | null
               <col className="w-[170px]" /><col className="w-[120px]" /><col className="w-[52px]" /></colgroup>}
             rowProps={row => ({ className: expanded === row.original.id ? 'expanded' : undefined })}
             renderAfterRow={row => expanded === row.original.id && <tr className="details-row">
-              <td colSpan={6} className="details-cell"><JobDetails job={row.original} id={'job-details-' + row.original.id} actor={actorOf(row.original)} /></td>
+              <td colSpan={6} className="details-cell"><JobDetails job={row.original} id={'job-details-' + row.original.id} actor={actorOf(row.original)} navigate={navigate} /></td>
             </tr>} />
         </div>
         : <EmptyState icon={filtering ? 'search' : 'activity'} title={filtering ? 'No matching jobs' : 'No activity yet'}

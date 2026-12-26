@@ -36,6 +36,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static uk.appsthatmatter.koonj.notification.NotificationDelivery.Status.*;
 import static uk.appsthatmatter.koonj.notification.NotificationEvent.Type.LARGE_BATCH_COMPLETED;
+import static uk.appsthatmatter.koonj.notification.NotificationEvent.Type.POLICY_RUN;
 import static uk.appsthatmatter.koonj.notification.NotificationEvent.Type.STALE_DATA;
 
 @EnabledIfEnvironmentVariable(named = "KOONJ_TEST_RABBITMQ", matches = "true")
@@ -215,6 +216,55 @@ class NotificationWorkerIntegrationTest {
             rules.delete(rule);
             channels.delete(channel);
         }
+    }
+
+    @Test
+    void policyRunsGoStraightToTheirChannels() {
+        var email = channel(NotificationChannel.Type.EMAIL, null);
+        var off = channel(NotificationChannel.Type.EMAIL, null);
+        off.setEnabled(false);
+        channels.saveAndFlush(off);
+        var unrelated = channel(NotificationChannel.Type.EMAIL, null);
+        String owner = "policy-" + UUID.randomUUID();
+        var preference = new UserNotificationPreference();
+        preference.setUserId(owner);
+        preference.setMutedEventTypes(java.util.Set.of(POLICY_RUN));
+        preferences.saveAndFlush(preference);
+        String key = UUID.randomUUID().toString();
+        String same = UUID.randomUUID().toString();
+        String nobody = UUID.randomUUID().toString();
+        var bare = channel(NotificationChannel.Type.EMAIL, null);
+        bare.setConfig(new NotificationChannel.Config(null, null, null, List.of(), null, null, null, null, null, null, null, null));
+        channels.saveAndFlush(bare);
+        try {
+            // Twice, because every run is reported, with no cooldown.
+            for (int run = 0; run < 2; run++) policyRun(key, owner, owner + "@example.test", email, off);
+            policyRun(same, "someone", "ADMIN@example.test", email);
+            policyRun(nobody, null, null, bare);
+            await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> {
+                var rows = deliveries.findAll().stream().filter(row -> key.equals(row.getDedupeKey())).toList();
+                assertThat(rows).hasSize(4).allSatisfy(row -> {
+                    assertThat(row.getChannelId()).isEqualTo(email.getId());
+                    assertThat(row.getEventType()).isEqualTo(POLICY_RUN);
+                });
+                assertThat(rows).filteredOn(row -> row.getRecipient().startsWith(owner)).hasSize(2)
+                        .allSatisfy(row -> assertThat(row.getStatus()).isEqualTo(SUPPRESSED_OPT_OUT));
+                assertThat(rows).filteredOn(row -> row.getRecipient().equals("admin@example.test")).hasSize(2)
+                        .allSatisfy(row -> assertThat(row.getAttemptCount()).isPositive());
+                assertThat(deliveries.findAll()).filteredOn(row -> same.equals(row.getDedupeKey())).hasSize(1);
+                assertThat(delivery(nobody).getErrorMessage()).contains("policy owner has no verified email");
+            });
+            assertThat(deliveries.findAll()).noneMatch(row -> List.of(off.getId(), unrelated.getId()).contains(row.getChannelId()));
+        } finally {
+            channels.deleteAll(List.of(email, off, unrelated, bare));
+        }
+    }
+
+    private void policyRun(String key, String actor, String address, NotificationChannel... to) {
+        var row = new NotificationOutbox();
+        row.setEvent(new NotificationEvent(POLICY_RUN, key, actor, address, "Koonj policy Nightly succeeded", Map.of("result", "COMPLETED")));
+        row.setChannelIds(java.util.Arrays.stream(to).map(NotificationChannel::getId).toList());
+        outbox.saveAndFlush(row);
     }
 
     private NotificationChannel channel(NotificationChannel.Type type, String endpoint) {

@@ -185,6 +185,9 @@ koonj:
   insights:
     # When to record stale data for the Insights trend and alerts: a Spring cron expression, or "-" to turn both off.
     snapshot-cron: "${KOONJ_INSIGHTS_SNAPSHOT_CRON:0 20 */6 * * *}"
+  policies:
+    # When to start due archive and recall policies and continue their runs: a Spring cron expression, or "-" to turn them off.
+    check-cron: "${KOONJ_POLICY_CHECK_CRON:*/15 * * * * *}"
   notifications:
     limits:
       cataloged-files: ${KOONJ_QUOTA_CATALOGED_FILES:0}

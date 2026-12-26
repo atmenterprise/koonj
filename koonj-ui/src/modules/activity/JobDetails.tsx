@@ -4,11 +4,13 @@ import { queryKeys } from '../../api/hooks/queries'
 import { compressionLabels, isActiveJob } from '../../api/mappers'
 import { transferService } from '../../api/services/transferService'
 import type { PageResponse, TransferJobDTO } from '../../api/types'
-import { LoadingRows } from '../../shared/ui/feedback'
+import { LoadingRows, type Navigate } from '../../shared/ui/feedback'
+import { linkHandler } from '../../shared/ui/layout'
 import { Badge, Button, bytes, count, date, time } from '../../shared/ui/primitives'
 
 const views = ['Overview', 'Failures', 'File results', 'Execution log'] as const
 const pageSize = 25
+const runHref = (id: string) => '/automation?' + new URLSearchParams({ tab: 'runs', run: id })
 
 export function JobTime({ timestamp, fallback = '—' }: { timestamp?: string | null; fallback?: string }) {
   return timestamp ? <time dateTime={timestamp}>{date(timestamp)}<small>{time(timestamp)}</small></time> : <span className="muted">{fallback}</span>
@@ -85,7 +87,7 @@ function FileResults({ job, failedOnly }: { job: TransferJobDTO; failedOnly: boo
   </section>
 }
 
-export function JobDetails({ job, id, actor }: { job: TransferJobDTO; id: string; actor: string }) {
+export function JobDetails({ job, id, actor, navigate }: { job: TransferJobDTO; id: string; actor: string; navigate: Navigate }) {
   const [view, setView] = useState<typeof views[number]>(() =>
     job.status === 'FAILED' || job.status === 'PARTIAL_FAILURE' ? 'Failures' : 'Overview')
   return <div className="execution-detail" id={id}>
@@ -99,6 +101,8 @@ export function JobDetails({ job, id, actor }: { job: TransferJobDTO; id: string
         {job.restartedFrom && <div><dt>Restarted from</dt><dd><code>{job.restartedFrom}</code></dd></div>}
         {job.restartedAs && <div><dt>Restarted as</dt><dd><code>{job.restartedAs}</code></dd></div>}
         <div><dt>Triggered by</dt><dd>{actor}</dd></div>
+        {job.policyRunId && <div><dt>Automation</dt><dd><a className="underline underline-offset-2" href={runHref(job.policyRunId)}
+          onClick={linkHandler(runHref(job.policyRunId), navigate)}>View policy run</a></dd></div>}
         <div><dt>Submitted</dt><dd><JobTime timestamp={job.createdAt} /></dd></div>
         <div><dt>Started</dt><dd><JobTime timestamp={job.startedAt} fallback={job.status === 'PENDING' ? 'Queued' : 'Not recorded'} /></dd></div>
         <div><dt>Finished</dt><dd><JobTime timestamp={job.completedAt} /></dd></div>

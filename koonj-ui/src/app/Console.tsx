@@ -14,6 +14,7 @@ import { cn } from '../lib/utils'
 import { LoadingRows } from '../shared/ui/feedback'
 
 const AuditLogPage = lazy(() => import('../modules/activity/AuditLogPage'))
+const AutomationPage = lazy(() => import('../modules/automation/AutomationPage'))
 const InsightsPage = lazy(() => import('../modules/insights/InsightsPage'))
 const StorageStatusPage = lazy(() => import('../modules/storage/StorageStatusPage'))
 const AdminPage = lazy(() => import('../modules/admin/AdminPage'))
@@ -31,6 +32,7 @@ const pages = [
   { path: '/explorer', title: 'Catalog', icon: 'folder', access: ['CATALOG_VIEW'] },
   { path: '/insights', title: 'Insights', icon: 'thermometer', access: ['CATALOG_VIEW'] },
   { path: '/activities', title: 'Activity log', shortTitle: 'Activity', icon: 'activity', access: ['ACTIVITY_VIEW'] },
+  { path: '/automation', title: 'Automation', icon: 'clock', access: ['ACTIVITY_VIEW', 'POLICY_MANAGE'] },
   { path: '/storage', title: 'Storage Status', shortTitle: 'Storage', icon: 'drive', access: ['STORAGE_VIEW'] },
   { path: '/management', title: 'Management', icon: 'server', access: ['STORAGE_MANAGE', 'POLICY_MANAGE'] },
   { path: '/projects', title: 'Projects', icon: 'projects', access: [] },
@@ -193,7 +195,10 @@ export default function Console({ project, projects, onProjectSwitch, refreshMem
         {!pageAllowed ? null : page.path === '/explorer' ? <StorageBrowserPage key={location} initialConnection={params.get('endpoint')} initialEntry={params.get('entry')}
             initialPath={params.get('path')} navigate={navigate} />
           : page.path === '/activities' ? <Suspense fallback={<LoadingRows label="Loading activity" />}>
-            <AuditLogPage key={location} initialJob={params.get('job')} />
+            <AuditLogPage key={location} initialJob={params.get('job')} navigate={navigate} />
+          </Suspense>
+          : page.path === '/automation' ? <Suspense fallback={<LoadingRows label="Loading automation" />}>
+            <AutomationPage query={query ?? ''} navigate={navigate} />
           </Suspense>
           : page.path === '/integration' ? <Suspense fallback={<LoadingRows label="Loading integrations" />}>
             <IntegrationPage section={params.get('section')} navigate={navigate} projectId={project.id} />

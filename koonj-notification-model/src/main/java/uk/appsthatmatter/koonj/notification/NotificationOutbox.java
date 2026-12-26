@@ -13,6 +13,7 @@ import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 @Entity
@@ -25,6 +26,9 @@ public class NotificationOutbox {
     @JdbcTypeCode(SqlTypes.JSON) @Column(nullable = false, columnDefinition = "jsonb")
     private NotificationEvent event;
     private UUID testChannelId;
+    /** Channels to deliver to directly, or {@code null} to follow the alert rules. */
+    @JdbcTypeCode(SqlTypes.JSON) @Column(columnDefinition = "jsonb")
+    private List<UUID> channelIds;
     @CreationTimestamp @Column(nullable = false)
     private Instant createdAt;
 }

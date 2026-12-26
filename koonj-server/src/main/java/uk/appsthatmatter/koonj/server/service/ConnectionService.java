@@ -47,12 +47,14 @@ public class ConnectionService {
     private final CatalogFavoriteRepository favorites;
     private final StorageAuthentication authentication;
     private final StorageCredentialEncryption encryption;
+    private final AutomationPolicyRepository policies;
 
     public ConnectionService(StorageConnectionRepository connections, FileMetadataRepository files,
                              TransferJobRepository jobs, StorageConnectors connectors, ConnectorRegistry registry,
                              ProjectConnectors projectConnectors, StorageCredentialFactory credentialFactory,
                              CatalogAnnotationRepository annotations, CatalogFavoriteRepository favorites,
-                             StorageAuthentication authentication, StorageCredentialEncryption encryption) {
+                             StorageAuthentication authentication, StorageCredentialEncryption encryption,
+                             AutomationPolicyRepository policies) {
         this.connections = connections;
         this.files = files;
         this.jobs = jobs;
@@ -64,6 +66,7 @@ public class ConnectionService {
         this.favorites = favorites;
         this.authentication = authentication;
         this.encryption = encryption;
+        this.policies = policies;
     }
 
     public StorageConnection get(UUID id) {
@@ -200,6 +203,9 @@ public class ConnectionService {
     public void delete(UUID id) {
         StorageConnection connection = storageForUpdate(id);
         requireIdle(id);
+        if (policies.findByProjectIdOrderByNameAscIdAsc(ProjectScope.id()).stream().anyMatch(policy -> policy.getDefinition().uses(id))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Connection is used by an automation policy. Delete the policy first.");
+        }
         if (referenced(id)) throw new ResponseStatusException(HttpStatus.CONFLICT,
                 "Connection is referenced by the catalog. Set active to false to retire it.");
         annotations.deleteByConnectionId(id);

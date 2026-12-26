@@ -22,6 +22,7 @@ import java.util.UUID;
         @Index(name = "idx_transfer_job_attempt", columnList = "worker_attempt"),
         @Index(name = "idx_transfer_job_worker_instance", columnList = "worker_instance"),
         @Index(name = "idx_transfer_job_interactive", columnList = "project_id, interactive_file_id, created_at"),
+        @Index(name = "idx_transfer_job_policy_run", columnList = "policy_run_id"),
         @Index(name = "idx_transfer_job_project_created", columnList = "project_id, created_at"),
         @Index(name = "idx_transfer_job_project_owner_created", columnList = "project_id, owner_subject, created_at")})
 @Getter
@@ -68,7 +69,7 @@ public class TransferJob {
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(columnDefinition = "jsonb")
     private List<String> activePaths;
-    /** Started by Koonj to bring a catalog up to date. Everyone in the project can see and control it. */
+    /** Started by Koonj to bring a catalog up to date, or by a policy. Everyone in the project can see and control it. */
     @Column(nullable = false)
     @ColumnDefault("false")
     private boolean automatic;
@@ -76,6 +77,8 @@ public class TransferJob {
     @Column(nullable = false)
     @ColumnDefault("false")
     private boolean acceptEmpty;
+    /** The policy run that started this job. */
+    private UUID policyRunId;
     private UUID restartedFrom;
     private UUID restartedAs;
     @Column(nullable = false)

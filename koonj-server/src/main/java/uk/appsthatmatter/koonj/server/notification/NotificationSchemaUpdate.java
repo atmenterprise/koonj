@@ -6,7 +6,7 @@ import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
-/** Lets databases created before stale data alerts store them. */
+/** Lets databases created before newer event types store them. */
 @Component
 class NotificationSchemaUpdate implements ApplicationRunner {
     private final JdbcTemplate jdbc;
@@ -27,7 +27,7 @@ class NotificationSchemaUpdate implements ApplicationRunner {
                                 SELECT conrelid::regclass AS name, conname FROM pg_constraint
                                 WHERE conrelid IN ('notification_rules'::regclass, 'notification_delivery_logs'::regclass)
                                     AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%event_type%'
-                                    AND pg_get_constraintdef(oid) NOT LIKE '%STALE_DATA%'
+                                    AND pg_get_constraintdef(oid) NOT LIKE '%POLICY_RUN%'
                             LOOP
                                 EXECUTE format('ALTER TABLE %s DROP CONSTRAINT IF EXISTS %I', legacy.name, legacy.conname);
                             END LOOP;

@@ -12,8 +12,9 @@ import { connectorService } from './services/connectorService'
 import { catalogService } from './services/catalogService'
 import { insightsService } from './services/insightsService'
 import { connectionService } from './services/connectionService'
+import { policyService } from './services/policyService'
 import { transferService } from './services/transferService'
-import type { ArchiveRequest, FileMetadataDTO, PageResponse, RecallRequest, TransferJobDTO } from './types'
+import type { ArchiveRequest, FileMetadataDTO, PageResponse, PolicyRequest, RecallRequest, TransferJobDTO } from './types'
 
 const file: FileMetadataDTO = {
   id: 'file-id', connectionId: 'local-id', entryType: 'FILE', symlinkTarget: null, targetConnectionId: null, relativePath: 'docs/report.txt',
@@ -80,6 +81,37 @@ it('reads insights with the filters the server expects', async () => {
   const filter = { connectionId: 'local-id', folder: 'shoots', minAgeDays: 180, basis: 'ACTIVITY' } as const
   mock.onGet('/insights/files/export', { params: filter }).reply(200, 'csv')
   expect(await insightsService.exportFiles(filter)).toBe('csv')
+})
+
+it('manages, previews and runs automation policies', async () => {
+  const settings: PolicyRequest = { name: 'Nightly', enabled: true, cron: '0 0 2 * * *', zone: 'Europe/London', definition: {
+    operation: 'ARCHIVE', sourceConnectionId: 'local-id', targetConnectionId: 's3-id', folder: null, categories: ['VIDEO'], minBytes: 1, maxBytes: null,
+    minAgeDays: 90, maxAgeDays: null, basis: 'ACTIVITY', archiveMode: 'COPY', storageClass: 'STANDARD', scanFirst: true, maxFiles: null,
+    maxTransferBytes: null, channelIds: ['channel-id'], notifyOn: ['FAILED'] } }
+  const policy = { ...settings, id: 'policy-id' }
+  const run = { id: 'run-id', policyId: 'policy-id', state: 'SCANNING' }
+  mock.onGet('/policies').reply(200, [policy])
+  mock.onPost('/policies', settings).reply(201, policy)
+  mock.onPut('/policies/policy-id', settings).reply(200, policy)
+  mock.onPost('/policies/policy-id/enabled', { enabled: false }).reply(200, { ...policy, enabled: false })
+  mock.onDelete('/policies/policy-id').reply(204)
+  mock.onPost('/policies/policy-id/run').reply(202, run)
+  mock.onPost('/policies/preview', { definition: settings.definition, cron: settings.cron, zone: settings.zone }).reply(200, { nextRuns: [] })
+  mock.onGet('/policies/channels').reply(200, [])
+  mock.onGet('/policies/runs', { params: { policyId: 'policy-id', page: 0, size: 25 } }).reply(200, { content: [run], page: 0, size: 25, totalElements: 1, totalPages: 1 })
+  mock.onGet('/policies/runs/run-id').reply(200, { run, jobs: [job] })
+  mock.onPost('/policies/runs/run-id/stop').reply(200, { ...run, state: 'STOPPED' })
+  expect(await policyService.getPolicies()).toEqual([policy])
+  expect(await policyService.savePolicy(settings)).toEqual(policy)
+  expect(await policyService.savePolicy(settings, 'policy-id')).toEqual(policy)
+  expect((await policyService.setEnabled('policy-id', false)).enabled).toBe(false)
+  await policyService.deletePolicy('policy-id')
+  expect(await policyService.runPolicy('policy-id')).toEqual(run)
+  expect(await policyService.preview({ definition: settings.definition, cron: settings.cron, zone: settings.zone })).toEqual({ nextRuns: [] })
+  expect(await policyService.getChannels()).toEqual([])
+  expect((await policyService.getRuns({ policyId: 'policy-id', page: 0, size: 25 })).content).toEqual([run])
+  expect((await policyService.getRun('run-id')).jobs).toEqual([job])
+  expect((await policyService.stopRun('run-id')).state).toBe('STOPPED')
 })
 
 it('archives an insight by filter without sending a file list', async () => {

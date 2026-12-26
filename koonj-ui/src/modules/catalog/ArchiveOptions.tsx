@@ -2,9 +2,11 @@ import { compressionExtensions, compressionLabels } from '../../api/mappers'
 import type { ArchiveMode, Compression } from '../../api/types'
 
 /** The archive mode and storage class fields of an archive form. The storage class is read from the form by name. */
-export function ArchiveOptions({ mode, canPurge, onModeChange }: {
+export function ArchiveOptions({ mode, canPurge, onModeChange, storageClass = 'STANDARD', onStorageClassChange }: {
   mode: ArchiveMode; canPurge: boolean; onModeChange: (mode: ArchiveMode) => void
+  storageClass?: string; onStorageClassChange?: (storageClass: string) => void
 }) {
+  const classes = ['STANDARD', 'STANDARD_IA', 'INTELLIGENT_TIERING', 'GLACIER_IR']
   return <>
     <fieldset className="archive-modes"><legend>Archive mode</legend>
       <label className="archive-mode"><input type="radio" name="archiveMode" value="COPY"
@@ -17,8 +19,9 @@ export function ArchiveOptions({ mode, canPurge, onModeChange }: {
           {!canPurge && <small>Requires an administrator.</small>}</span>
       </label>
     </fieldset>
-    <label>Storage class<select name="storageClass" defaultValue="STANDARD">
-      {['STANDARD', 'STANDARD_IA', 'INTELLIGENT_TIERING', 'GLACIER_IR'].map(value =>
+    <label>Storage class<select name="storageClass" defaultValue={storageClass}
+      onChange={event => onStorageClassChange?.(event.target.value)}>
+      {(classes.includes(storageClass) ? classes : [storageClass, ...classes]).map(value =>
         <option key={value}>{value}</option>)}
     </select></label>
   </>

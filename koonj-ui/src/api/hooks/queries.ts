@@ -1,12 +1,13 @@
 import { keepPreviousData, queryOptions, useQuery, useQueryClient } from '@tanstack/react-query'
-import { catalogTablePage, isActiveJob } from '../mappers'
+import { catalogTablePage, isActiveJob, isActiveRun } from '../mappers'
 import { catalogService } from '../services/catalogService'
 import { connectionService } from '../services/connectionService'
 import { connectorService } from '../services/connectorService'
 import { transferService } from '../services/transferService'
 import { insightsService } from '../services/insightsService'
+import { policyService } from '../services/policyService'
 import { managementService } from '../services/managementService'
-import type { ArchivePreviewParams, CatalogParams, ConnectionHealthStatusDTO, InsightFilesParams, InsightsParams, InsightsRows, PageResponse, TransferJobDTO } from '../types'
+import type { ArchivePreviewParams, CatalogParams, ConnectionHealthStatusDTO, InsightFilesParams, InsightsParams, InsightsRows, PageResponse, PolicyDefinition, PolicyScheduleSettings, TransferJobDTO } from '../types'
 
 export const queryKeys = {
   connections: ['connections'] as const,
@@ -18,6 +19,7 @@ export const queryKeys = {
   jobs: ['transfers', 'jobs'] as const,
   temperaturePolicy: ['management', 'temperature-policy'] as const,
   connectors: ['connectors'] as const,
+  policies: ['policies'] as const,
 }
 
 /** Connector descriptors for this project. They drive the connection form. */
@@ -197,4 +199,38 @@ export const transferJobsOptions = queryOptions({
 export function useTransferJobs(enabled = true, watchForNewJobs = false) {
   return useQuery({ ...transferJobsOptions, enabled,
     refetchInterval: query => jobPollingInterval(query.state.data) || (watchForNewJobs ? 15_000 : false) })
+}
+
+/** Often while a run is active, and otherwise often enough to notice one that starts on schedule. */
+const policyPollingInterval = (active?: boolean) => active ? 3000 : 15_000
+
+export function usePolicies() {
+  return useQuery({ queryKey: [...queryKeys.policies, 'list'], meta: { errorTitle: 'Could not load automation policies' },
+    queryFn: ({ signal }) => policyService.getPolicies(signal),
+    refetchInterval: query => policyPollingInterval(query.state.data?.some(policy => isActiveRun(policy.lastRun))) })
+}
+
+export function usePolicyRuns(params: { policyId?: string; page: number; size: number }, enabled = true) {
+  return useQuery({ queryKey: [...queryKeys.policies, 'runs', params], enabled, placeholderData: keepPreviousData,
+    meta: { errorTitle: 'Could not load policy runs' },
+    queryFn: ({ signal }) => policyService.getRuns(params, signal),
+    refetchInterval: query => policyPollingInterval(query.state.data?.content.some(isActiveRun)) })
+}
+
+export function usePolicyRun(id: string) {
+  return useQuery({ queryKey: [...queryKeys.policies, 'run', id], meta: { inlineError: true },
+    queryFn: ({ signal }) => policyService.getRun(id, signal),
+    refetchInterval: query => isActiveRun(query.state.data?.run) ? 3000 : false })
+}
+
+export function usePolicyChannels() {
+  return useQuery({ queryKey: [...queryKeys.policies, 'channels'], meta: { inlineError: true },
+    queryFn: ({ signal }) => policyService.getChannels(signal) })
+}
+
+/** What a policy would do now. It is never reused, because someone may approve a purge from it. */
+export function usePolicyPreview(settings: (PolicyScheduleSettings & { definition: PolicyDefinition }) | undefined) {
+  return useQuery({ queryKey: [...queryKeys.policies, 'preview', settings], enabled: !!settings, gcTime: 0, retry: false,
+    refetchOnWindowFocus: false, meta: { inlineError: true },
+    queryFn: ({ signal }) => policyService.preview(settings!, signal) })
 }

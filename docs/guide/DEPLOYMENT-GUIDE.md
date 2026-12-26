@@ -1394,6 +1394,36 @@ If storage is unreachable, users see a notification with **Fix connection** and 
 - **Worker pools.** Koonj Server does not check mounts routed to another pool by `KOONJ_TRANSFER_MOUNT_POOLS`, because it
   may not have them. Scan those manually.
 
+### Schedule archives and recalls
+
+The **Automation** page runs archives and recalls on a schedule. A policy names a source, a destination, the files it
+applies to, and when to run: daily, weekly, monthly or by a cron expression, in a time zone of its own. Runs must be at
+least 15 minutes apart.
+
+- **Archive policies** take files that nobody has used for the number of days you enter, optionally limited by folder, type
+  and size. By default each run scans the source first, so that it finds new files. A recalled file counts as used on the
+  day it came back, so a policy does not archive it again straight away.
+- **Recall policies** bring back the archived files of one folder, optionally limited by type, size and archive date. The
+  copies in the archive are kept. Koonj does not wait for files in cold storage: it requests the restore, counts the file as
+  failed, and a later run recalls it.
+- **Preview** shows which files match now and the next run times without transferring anything. To turn on a policy that
+  purges files, confirm its preview first.
+- **Batches and limits.** A run works through its files in jobs of up to 1,000, largest first, until none is left or it
+  reaches the limit you set. Each file is tried once per run. The jobs appear in the activity log, started by the policy.
+- **Busy storage.** A run waits up to six hours while another job uses the same paths. It ends early if a whole batch fails.
+- **Missed runs.** If the server was down, a policy still runs when it is up to one hour late. Later than that, or while its
+  previous run is still active, the run is recorded as skipped.
+- **Notifications.** Each policy picks from the channels under **Integration → Notifications & Alerts** and which results to
+  report. Email goes to the person who created the policy, if their address is verified, and to the channel's
+  administrators. People can mute **Automation policy run** emails in their preferences.
+
+Creating, changing, turning on and starting a policy needs **POLICY_MANAGE**, **CATALOG_VIEW** and **TRANSFER_RUN**, and
+**TRANSFER_PURGE** if it purges files. By default only administrators have all of them. Operators can view policies and stop
+runs. Permissions are checked when a policy is saved or started by hand. Its scheduled runs belong to the project and
+continue if the person who created it loses access.
+
+A connection cannot be deleted while a policy uses it.
+
 ### Browse and download connectors
 
 The [storage connector catalog](https://storage-connectors.appsthatmatter.uk) lists every signed bundle and
@@ -1566,6 +1596,7 @@ Point the worker at the same database as the API using `KOONJ_DB_URL`,
 | `KOONJ_NOTIFICATION_LIMIT_CHECK_INTERVAL` | `1m` | Quota and license sampling interval |
 | `KOONJ_INSIGHTS_SNAPSHOT_CRON` | `0 20 */6 * * *` | When to record stale data for the Insights trend and alerts, as a Spring cron expression (second first). `-` turns both off. Compose turns it off in the transfer worker. |
 | `KOONJ_CONNECTION_CHECK_CRON` | `0 */5 * * * *` | When to check active storage connections, as a Spring cron expression. `-` checks only at sign-in. Compose turns it off in the transfer worker. |
+| `KOONJ_POLICY_CHECK_CRON` | `*/15 * * * * *` | When to start due automation policies and continue their runs, as a Spring cron expression. `-` turns policies off, and a run started by hand then does not continue. Compose turns it off in the transfer worker. |
 | `KOONJ_CATALOG_SYNC_AFTER` | `24h` | Age of the last successful scan after which a source is scanned at sign-in. `0` turns this off. |
 
 A quota value of zero disables that metric. The server reports usage and expiry
