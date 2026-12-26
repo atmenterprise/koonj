@@ -48,13 +48,14 @@ public class ConnectionService {
     private final StorageAuthentication authentication;
     private final StorageCredentialEncryption encryption;
     private final AutomationPolicyRepository policies;
+    private final TransferThrottle throttle;
 
-    public ConnectionService(StorageConnectionRepository connections, FileMetadataRepository files,
+    ConnectionService(StorageConnectionRepository connections, FileMetadataRepository files,
                              TransferJobRepository jobs, StorageConnectors connectors, ConnectorRegistry registry,
                              ProjectConnectors projectConnectors, StorageCredentialFactory credentialFactory,
                              CatalogAnnotationRepository annotations, CatalogFavoriteRepository favorites,
                              StorageAuthentication authentication, StorageCredentialEncryption encryption,
-                             AutomationPolicyRepository policies) {
+                             AutomationPolicyRepository policies, TransferThrottle throttle) {
         this.connections = connections;
         this.files = files;
         this.jobs = jobs;
@@ -67,6 +68,7 @@ public class ConnectionService {
         this.authentication = authentication;
         this.encryption = encryption;
         this.policies = policies;
+        this.throttle = throttle;
     }
 
     public StorageConnection get(UUID id) {
@@ -210,6 +212,7 @@ public class ConnectionService {
                 "Connection is referenced by the catalog. Set active to false to retire it.");
         annotations.deleteByConnectionId(id);
         favorites.deleteByConnectionId(id);
+        throttle.remove(id);
         connections.delete(connection);
         registry.evict(id);
     }

@@ -1028,11 +1028,55 @@ Files over 16 MiB upload in 8 MiB parts, and every part is queued at once, so a 
 
 The backend job cap bounds aggregate file concurrency and byte exposure through the per-job limits. Configure identical cluster-wide limits on workers. The relay batches dispatch across projects. A job that cannot obtain capacity is rescheduled briefly so other projects can proceed.
 
+### Transfer windows
+
+A transfer window slows down or blocks bulk transfers on a storage connection at set hours, for example so that people working on a NAS are not slowed down from 09:00 to 18:00. Outside its windows a connection runs at full speed. Open **Management > Storage connections**, choose **Details** for a connection, then **Transfer windows**. This needs the permission to manage storage connections. The API is `GET /api/v1/connections/transfer-limits` and `PUT /api/v1/connections/{id}/transfer-limits`.
+
+Each window has days, a start and an end in the schedule's time zone, and does one of two things:
+
+| Window | Effect on archives and bulk recalls |
+| --- | --- |
+| Slow down | Limits the files copied at once, the bandwidth, or both. The lowest bandwidth is 1 MB/s. |
+| Block | Lets the files being copied finish and starts no others. Scans that have not started wait too. |
+
+- A window that ends at or before its start runs into the next day. Where windows overlap, a block wins, then the lowest of each limit.
+- A job follows the windows of both its source and its destination.
+- Limits are totals across all workers. Changes reach running transfers within about 5 seconds. Upgrade every worker together, because older ones ignore the limits.
+- Bandwidth counts everything read from and written to the connection, including the reads that verify checksums. An archive in purge mode reads each source file twice, so files finish at about half the limit. An archive destination is read and written several times per file.
+- Recalls that someone waits for are never limited or blocked: files opened through FUSE, `POST /api/v1/transfers/recall/sync` and the MCP tool `sync_recall_file`. Browsing and scans do not count towards the limits.
+- Limits belong to one connection. If two projects register the same NAS, set windows in both, and split the limit between them.
+
+A blocked job shows **Waiting until** and the time in Activity. It gives up its worker and its path reservations, and goes on by itself within about a minute of the block ending or being removed. It can be paused or stopped meanwhile. If another transfer took the same paths, it waits for that one first. With embedded execution, a server restart fails a waiting job as it does any queued job, and it can be retried.
+
+This feature adds the tables `connection_transfer_limits`, `transfer_bandwidth` and `transfer_file_slots`, and the nullable timestamp column `transfer_jobs.held_until`. `KOONJ_DDL_AUTO=update` creates them. With `validate`, apply this before starting the new release:
+
+```sql
+ALTER TABLE transfer_jobs ADD COLUMN held_until timestamp(6) with time zone;
+CREATE TABLE connection_transfer_limits (
+    connection_id uuid PRIMARY KEY,
+    project_id uuid NOT NULL,
+    zone varchar(64) NOT NULL,
+    windows jsonb NOT NULL,
+    updated_at timestamp(6) with time zone NOT NULL
+);
+CREATE INDEX idx_transfer_limits_project ON connection_transfer_limits (project_id);
+CREATE TABLE transfer_bandwidth (
+    connection_id uuid PRIMARY KEY,
+    next_free timestamp(6) with time zone NOT NULL
+);
+CREATE TABLE transfer_file_slots (
+    id uuid PRIMARY KEY,
+    connection_id uuid NOT NULL,
+    worker_attempt uuid NOT NULL
+);
+CREATE INDEX idx_transfer_file_slot_connection ON transfer_file_slots (connection_id);
+```
+
 ### Failure and recovery
 
 A queued job is stored with its reservation before the API returns. The relay resumes publication after an unconfirmed publish. Each worker consumer keeps its delivery unacknowledged while it executes the claimed job. With prefetch set to one, RabbitMQ can deliver other jobs to free consumers. Deferred and stale deliveries are acknowledged after their database decisions. Repeated deliveries with the same generation cannot start another attempt. Set the broker's delivery acknowledgement timeout above your expected longest job to avoid unnecessary channel closure and redelivery. A confirmed dispatch is backed by RabbitMQ persistence. After a full broker data loss, rearm only unclaimed pending jobs by setting their `dispatch_after` to the current timestamp in PostgreSQL once replacement queues exist.
 
-Watch `koonj.transfer.jobs.pending`, `koonj.transfer.jobs.oldest.pending.seconds`, `koonj.transfer.attempts.stalled`, and the pool's two RabbitMQ queues and invalid queue. Oldest pending age excludes interactive recall jobs that are already waiting on cold storage. If job age rises while worker slots remain free, check queue routing and endpoint limits.
+Watch `koonj.transfer.jobs.pending`, `koonj.transfer.jobs.oldest.pending.seconds`, `koonj.transfer.attempts.stalled`, and the pool's two RabbitMQ queues and invalid queue. Oldest pending age excludes interactive recall jobs that are already waiting on cold storage and jobs held by a transfer window. If job age rises while worker slots remain free, check queue routing and endpoint limits.
 
 A stale heartbeat keeps the reservation because a disconnected worker may still be writing. Distributed startup leaves other workers' attempts alone. To release a stalled job:
 

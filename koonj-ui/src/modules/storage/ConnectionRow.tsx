@@ -1,10 +1,14 @@
+import { useState } from 'react'
 import { useScanMutation, useTestConnection } from '../../api/hooks/mutations'
+import { useTransferLimits } from '../../api/hooks/queries'
 import { isObjectStorage, connectorLabel } from '../../api/mappers'
 import { usePermissions } from '../../auth/WorkspacePermissions'
 import type { StorageConnectionDTO } from '../../api/types'
 import type { Navigate } from '../../shared/ui/feedback'
-import { Button, Icon } from '../../shared/ui/primitives'
+import { Badge, Button, Icon } from '../../shared/ui/primitives'
 import { ConnectorIcon, hasBrandMark } from '../../shared/ui/ConnectorIcon'
+import { TransferLimits } from './TransferLimits'
+import { describeCurrent } from './transferWindows'
 import { authModes, identityModes } from './storageAuthentication'
 
 /** Labels for common connector options. Others show their name. */
@@ -41,6 +45,10 @@ export function ConnectionDetailsRow({ connection, navigate, expanded, onEdit, o
   const test = useTestConnection()
   const { can } = usePermissions()
   const cloud = isObjectStorage(connection)
+  const windows = useTransferLimits()
+  const [editingWindows, setEditingWindows] = useState(false)
+  const limits = windows.data?.find(item => item.connectionId === connection.id)
+  const current = limits && describeCurrent(limits)
 
   return <tr id={connectionDetailsId(connection)} className="connection-row-details details-row" role="row" hidden={!expanded}>
     <td colSpan={5}>
@@ -51,6 +59,7 @@ export function ConnectionDetailsRow({ connection, navigate, expanded, onEdit, o
           <div><dt>Authentication</dt><dd>{authModes[connection.authMode]}
             {connection.identityMode && ` · ${identityModes[connection.identityMode] ?? connection.identityMode}`}</dd></div>
           {cloud && <div><dt>Endpoint URL</dt><dd>{connection.endpointUrl ?? 'Provider default'}</dd></div>}
+          {current && <div><dt>Bulk transfers</dt><dd><Badge dot tone={current.tone}>{current.label}</Badge></dd></div>}
           {Object.entries(connection.options ?? {}).map(([name, value]) => <div key={name}>
             <dt>{optionLabels[name] ?? name}</dt>
             <dd>{typeof value === 'boolean' ? (value ? 'Enabled' : 'Disabled') : String(value)}</dd>
@@ -63,9 +72,11 @@ export function ConnectionDetailsRow({ connection, navigate, expanded, onEdit, o
               {scan.isPending ? 'Submitting…' : 'Scan Now'}</Button>
             <Button disabled={test.isPending} onClick={() => test.mutate(connection.id)}>
               {test.isPending ? 'Testing…' : 'Test Connection'}</Button>
+            <Button icon="clock" disabled={!windows.isSuccess} onClick={() => setEditingWindows(true)}>Transfer windows</Button>
           </>}
           {onDelete && <Button variant="danger" onClick={onDelete}>Delete</Button>}
         </div>
+        {editingWindows && <TransferLimits connection={connection} limits={limits} onClose={() => setEditingWindows(false)} />}
         {test.data && <p className={test.data.healthy ? 'connection-feedback' : 'connection-feedback connection-feedback-error'} role="status">
           {test.data.message}
         </p>}

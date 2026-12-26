@@ -29,6 +29,7 @@ import uk.appsthatmatter.koonj.server.entity.TransferJob.Status;
 import uk.appsthatmatter.koonj.server.repository.TransferJobRepository;
 import uk.appsthatmatter.koonj.server.repository.JobEventRepository;
 import uk.appsthatmatter.koonj.server.repository.FileMovementRepository;
+import uk.appsthatmatter.koonj.server.repository.StorageConnectionRepository;
 
 import uk.appsthatmatter.koonj.server.notification.JobNotification;
 import uk.appsthatmatter.koonj.server.notification.NotificationOutboxWriter;
@@ -38,9 +39,12 @@ import uk.appsthatmatter.koonj.server.security.JobActor;
 import java.nio.file.FileSystemException;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -66,6 +70,11 @@ public class JobService {
     private final boolean distributed;
     private final JdbcTemplate jdbc;
     private final Duration coldPoll;
+    private final TransferThrottle throttle;
+    private final StorageConnectionRepository connections;
+    /** How soon a held job notices that its window was changed. */
+    private final Duration holdRecheck;
+    private static final DateTimeFormatter HELD_UNTIL = DateTimeFormatter.ofPattern("EEE d MMM HH:mm", Locale.ENGLISH);
     private final AtomicLong peakTransferConcurrency = new AtomicLong();
     public static final int INTERACTIVE = 100;
     static final int BACKGROUND = 5;
@@ -83,9 +92,11 @@ public class JobService {
                     .thenComparingLong(task -> ((QueuedJob) task).sequence()));
     private final ThreadPoolExecutor worker;
 
-    public JobService(TransferJobRepository jobs, JobEventRepository events, FileMovementRepository movements,
+    JobService(TransferJobRepository jobs, JobEventRepository events, FileMovementRepository movements,
                       ObservationRegistry observations, TransactionTemplate transaction, NotificationOutboxWriter notificationEvents,
                       TransferReservations reservations, JdbcTemplate jdbc,
+                      TransferThrottle throttle, StorageConnectionRepository connections,
+                      @Value("${koonj.transfer.hold-recheck:60s}") Duration holdRecheck,
                       @Value("${koonj.transfer.rabbit.enabled:false}") boolean distributed,
                       @Value("${koonj.transfer.embedded-jobs:1}") int embeddedJobs,
                       @Value("${koonj.transfer.rabbit.cold-poll:30s}") Duration coldPoll) {
@@ -97,6 +108,9 @@ public class JobService {
         this.notificationEvents = notificationEvents;
         this.reservations = reservations;
         this.distributed = distributed;
+        this.throttle = throttle;
+        this.connections = connections;
+        this.holdRecheck = holdRecheck;
         this.jdbc = jdbc;
         this.coldPoll = coldPoll.compareTo(Duration.ofSeconds(1)) < 0 ? Duration.ofSeconds(1) : coldPoll;
         int threads = Math.clamp(embeddedJobs, 1, 32);
@@ -250,6 +264,7 @@ public class JobService {
                 reservations.release(id);
             }
             job.setStatus(next);
+            job.setHeldUntil(null);
             Instant now = Instant.now();
             if (next == Status.STOPPED) job.setCompletedAt(now);
             if (!distributed && (next == Status.PAUSING || next == Status.STOPPING)) interruptions.put(id, next);
@@ -318,6 +333,88 @@ public class JobService {
     private static final class ColdRestorePending extends RuntimeException {
         final Instant ready;
         ColdRestorePending(Instant ready) { this.ready = ready; }
+    }
+
+    private static final class TransferHeld extends RuntimeException {
+        final TransferThrottle.Block block;
+        TransferHeld(TransferThrottle.Block block) { this.block = block; }
+    }
+
+    /** Ends the execution when a connection of the job does not accept transfers now. The job goes on by itself later. */
+    void requireOpen(TransferJob job) {
+        var block = throttle.blocked(job);
+        if (block != null) throw new TransferHeld(block);
+    }
+
+    /**
+     * Whether a pending job can start. If not, the job is put on hold, or failed when its storage is gone. The caller has
+     * locked the job.
+     */
+    private boolean admit(TransferJob job) {
+        var block = throttle.blocked(job);
+        if (block != null) {
+            hold(job, block);
+            return false;
+        }
+        if (job.getHeldUntil() == null) return true;
+        try {
+            reservations.acquire(job);
+        } catch (ResponseStatusException refused) {
+            // Another transfer uses the paths now, or the storage is not back yet.
+            if (HttpStatus.CONFLICT.equals(refused.getStatusCode()) || refused.getStatusCode().is5xxServerError()) {
+                recheck(job, Instant.now().plus(holdRecheck));
+            } else {
+                failHeld(job, refused.getReason());
+            }
+            return false;
+        } catch (IllegalArgumentException unusable) {
+            failHeld(job, unusable.getMessage());
+            return false;
+        }
+        job.setHeldUntil(null);
+        return true;
+    }
+
+    /** As {@link #admit}, for a job that a worker claims. A job that leaves its hold is dispatched again first. */
+    boolean admitClaim(TransferJob job) {
+        boolean held = job.getHeldUntil() != null;
+        if (!admit(job)) return false;
+        // Claiming takes more locks, in an order that must not follow the ones taken to reserve paths.
+        if (held) recheck(job, Instant.now());
+        return !held;
+    }
+
+    /** Puts a job aside like a pause does, without its reservations, so that files below its folders can still be recalled. */
+    private void hold(TransferJob job, TransferThrottle.Block block) {
+        Instant now = Instant.now();
+        if (job.getHeldUntil() == null) {
+            String name = connections.findById(block.connectionId()).map(found -> found.getName()).orElse("a connection");
+            var until = HELD_UNTIL.format(block.until().atZone(block.zone()));
+            log(job.getId(), now, Level.INFO, null, "Waiting until " + until + " (" + block.zone().getId() + "). Transfers on " + name + " are blocked",
+                    "Held until " + block.until() + " by the transfer windows of connection " + block.connectionId());
+        }
+        job.setStatus(Status.PENDING);
+        job.setHeldUntil(block.until());
+        reservations.release(job.getId());
+        Instant next = now.plus(holdRecheck);
+        recheck(job, block.until().isBefore(next) ? block.until() : next);
+    }
+
+    private void recheck(TransferJob job, Instant when) {
+        if (!distributed) return;
+        job.setDispatchGeneration(UUID.randomUUID());
+        job.setDispatchAfter(when);
+    }
+
+    private void failHeld(TransferJob job, String reason) {
+        Instant now = Instant.now();
+        job.setStatus(Status.FAILED);
+        job.setHeldUntil(null);
+        job.setDispatchAfter(null);
+        job.setCompletedAt(now);
+        appendError(job, reason);
+        log(job.getId(), now, Level.ERROR, null, reason);
+        if (job.getOperation() != Operation.SCAN) publishNotification(NotificationEvent.Type.TRANSFER_FAILED, job, null, reason);
     }
 
     TransferJob interactiveJob(UUID fileId, boolean activeOnly) {
@@ -490,9 +587,20 @@ public class JobService {
     public CompletableFuture<JobResponse> execute(TransferJob job, JobWork work) {
         var completion = new CompletableFuture<JobResponse>();
         if (distributed) return CompletableFuture.failedFuture(new IllegalStateException("Use a durable transfer execution plan"));
+        enqueue(job, work, completion);
+        return completion;
+    }
+
+    private void enqueue(TransferJob job, JobWork work, CompletableFuture<JobResponse> completion) {
         worker.execute(new QueuedJob(job.getPriority(), sequence.getAndIncrement(), () -> ProjectScope.run(job.getProjectId(), () -> {
             try {
-                runEmbedded(job.getId(), work);
+                Instant next = runEmbedded(job.getId(), work);
+                if (next != null) {
+                    // Leaves the worker to other jobs until then.
+                    long delay = Math.max(0, Duration.between(Instant.now(), next).toMillis());
+                    CompletableFuture.delayedExecutor(delay, TimeUnit.MILLISECONDS).execute(() -> enqueue(job, work, completion));
+                    return;
+                }
                 completion.complete(JobResponse.from(jobs.findByIdAndProjectId(job.getId(), job.getProjectId())
                         .orElseThrow(JobService::missingJob)));
             } catch (RuntimeException failure) {
@@ -501,7 +609,6 @@ public class JobService {
                 completion.completeExceptionally(failure);
             }
         })));
-        return completion;
     }
 
     // Yield only between complete files so another transfer cannot race an atomic replacement.
@@ -525,14 +632,18 @@ public class JobService {
         public void run() { task.run(); }
     }
 
-    private void runEmbedded(UUID id, JobWork work) {
+    /** Returns when to try again if the job is on hold, or {@code null} once it has ended. */
+    private Instant runEmbedded(UUID id, JobWork work) {
         TransferJob job = transaction.execute(status -> {
             TransferJob current = locked(id);
-            if (current.getStatus() != Status.PENDING) return null;
+            if (current.getStatus() != Status.PENDING || !admit(current)) return null;
             started(current);
             return current;
         });
         if (job != null) runClaimed(job, work);
+        Instant next = Instant.now().plus(holdRecheck);
+        return jobs.findById(id).filter(current -> current.getStatus() == Status.PENDING).map(TransferJob::getHeldUntil)
+                .map(until -> until.isAfter(Instant.now()) && until.isBefore(next) ? until : next).orElse(null);
     }
 
     void started(TransferJob job) {
@@ -556,11 +667,14 @@ public class JobService {
             String executionPath = null;
             boolean interrupted = false;
             Instant coldReady = null;
+            TransferThrottle.Block block = null;
             try {
                 checkpoint(job);
                 work.run(job);
             } catch (ColdRestorePending waiting) {
                 coldReady = waiting.ready;
+            } catch (TransferHeld held) {
+                block = held.block;
             } catch (JobInterrupted pauseOrStop) {
                 interrupted = true;
             } catch (Exception failure) {
@@ -573,6 +687,7 @@ public class JobService {
             String path = executionPath;
             boolean yielded = interrupted;
             Instant readyForRecall = coldReady;
+            var blocked = block;
             Status outcome = transaction.execute(status -> {
                 TransferJob current = locked(id);
                 Instant now = Instant.now();
@@ -592,6 +707,11 @@ public class JobService {
                     current.setStatus(Status.PENDING);
                     current.setDispatchGeneration(UUID.randomUUID());
                     current.setDispatchAfter(now.plus(coldPoll));
+                    return Status.PENDING;
+                }
+                if (blocked != null && !controlRequested) {
+                    activeFiles.remove(id);
+                    hold(current, blocked);
                     return Status.PENDING;
                 }
                 Status next = (yielded || (controlRequested && error == null))

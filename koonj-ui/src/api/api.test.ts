@@ -43,6 +43,15 @@ it('reads storage status without invoking the manual write probe', async () => {
   expect(mock.history.post).toHaveLength(0)
 })
 
+it('reads and saves transfer windows', async () => {
+  const window = { days: ['MONDAY' as const], start: '09:00', end: '18:00', mode: 'LIMIT' as const, maxFiles: 4, maxBytesPerSecond: null }
+  const saved = { connectionId: 'local-id', zone: 'UTC', windows: [window], current: { blocked: false, maxFiles: 4, maxBytesPerSecond: null, until: null } }
+  mock.onGet('/connections/transfer-limits').reply(200, [saved])
+  mock.onPut('/connections/local-id/transfer-limits', { zone: 'UTC', windows: [window] }).reply(200, saved)
+  expect(await connectionService.getTransferLimits()).toEqual([saved])
+  expect(await connectionService.saveTransferLimits('local-id', { zone: 'UTC', windows: [window] })).toEqual(saved)
+})
+
 it('starts a connection check and reads recorded health', async () => {
   const status = { connectionId: 'local-id', name: 'NAS', state: 'OFFLINE', message: null, checkedAt: '2026-12-25T10:00:00Z',
     offlineSince: '2026-12-25T10:00:00Z', emptySince: null, lastScanAt: null, scanning: false }

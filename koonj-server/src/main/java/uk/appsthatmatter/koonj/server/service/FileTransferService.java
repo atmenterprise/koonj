@@ -51,14 +51,15 @@ public class FileTransferService {
     private final int maxParallelFiles;
     private final long inFlightBytes;
     private final TransferReservations reservations;
+    private final TransferThrottle throttle;
     /** Most files packed into one compressed file, which bounds the memory its list of files takes. */
     private static final int MAX_BUNDLE_FILES = 100_000;
     /** Compression is bound by the processor, unlike other transfers, so fewer run at once. */
     private final Semaphore compressions = new Semaphore(Math.max(1, Runtime.getRuntime().availableProcessors() / 2));
 
-    public FileTransferService(ConnectionService connections, StorageConnectors connectors,
+    FileTransferService(ConnectionService connections, StorageConnectors connectors,
                                FileMetadataRepository files, FileMovementRepository movements, CatalogScanService catalog, JobService jobs,
-                               TransactionTemplate transaction, TransferReservations reservations,
+                               TransactionTemplate transaction, TransferReservations reservations, TransferThrottle throttle,
                                @Value("${koonj.transfer.max-parallel-files:24}") int maxParallelFiles,
                                @Value("${koonj.transfer.in-flight-mib:512}") long inFlightMiB) {
         this.connections = connections;
@@ -69,6 +70,7 @@ public class FileTransferService {
         this.jobs = jobs;
         this.transaction = transaction;
         this.reservations = reservations;
+        this.throttle = throttle;
         this.maxParallelFiles = Math.clamp(maxParallelFiles, 1, 64);
         this.inFlightBytes = Math.clamp(inFlightMiB, 16, 65536) * 1024L * 1024;
     }
@@ -323,7 +325,8 @@ public class FileTransferService {
     }
 
     void transfer(TransferJob job) {
-        Endpoints endpoints = endpoints(job.getOperation(), job.getSourceConnectionId(), job.getTargetConnectionId());
+        Endpoints endpoints = endpoints(job.getOperation(), job.getSourceConnectionId(), job.getTargetConnectionId())
+                .throttled(job, throttle);
         TransferPlan plan = job.getPlan();
         var footprint = reservations.footprint(job, endpoints.source(), endpoints.target());
         if (plan.interactiveFileId() != null) {
@@ -402,7 +405,7 @@ public class FileTransferService {
         enumerate(selection, count);
         count.flush();
         jobs.initializeTransferTotals(job, count.files(), count.bytes());
-        try (var batch = new TransferBatch(jobs, job, maxParallelFiles, inFlightBytes, handled, count.files(), count.bytes())) {
+        try (var batch = new TransferBatch(jobs, throttle, job, maxParallelFiles, inFlightBytes, handled, count.files(), count.bytes())) {
             enumerate(selection, batch);
             batch.submitDiscovered();
             batch.reconcilePlan();
@@ -1432,5 +1435,10 @@ public class FileTransferService {
     private static String encode(byte[] digest) { return HexFormat.of().formatHex(digest); }
 
     private record Endpoints(StorageConnection source, StorageConnector reader,
-                             StorageConnection target, StorageConnector writer) {}
+                             StorageConnection target, StorageConnector writer) {
+        Endpoints throttled(TransferJob job, TransferThrottle throttle) {
+            return TransferThrottle.applies(job) ? new Endpoints(source, new ThrottledConnector(reader, throttle),
+                    target, new ThrottledConnector(writer, throttle)) : this;
+        }
+    }
 }

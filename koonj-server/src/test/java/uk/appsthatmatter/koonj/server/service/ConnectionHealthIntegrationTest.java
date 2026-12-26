@@ -168,7 +168,7 @@ class ConnectionHealthIntegrationTest {
     void hungStorageTimesOutWithoutPilingUpChecks() {
         var release = new CountDownLatch(1);
         var calls = new AtomicInteger();
-        var hung = new ConnectionService(null, null, null, null, null, null, null, null, null, null, null, null) {
+        var hung = new ConnectionService(null, null, null, null, null, null, null, null, null, null, null, null, null) {
             @Override public ConnectionHealth connectivity(UUID id) {
                 calls.incrementAndGet();
                 try {

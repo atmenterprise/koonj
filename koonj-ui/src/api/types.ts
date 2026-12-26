@@ -366,9 +366,22 @@ export interface BundleEntryDTO { path: string; sizeBytes: number; checksumSha25
 export type TransferOperation = 'ARCHIVE' | 'RECALL' | 'SCAN'
 export type JobStatus = 'PENDING' | 'RUNNING' | 'PAUSING' | 'PAUSED' | 'STOPPING' | 'STOPPED' | 'COMPLETED' | 'PARTIAL_FAILURE' | 'FAILED'
 export type JobAction = 'PAUSE' | 'RESUME' | 'STOP' | 'RESTART'
+export type DayOfWeek = 'MONDAY' | 'TUESDAY' | 'WEDNESDAY' | 'THURSDAY' | 'FRIDAY' | 'SATURDAY' | 'SUNDAY'
+/** Weekly hours that slow down or hold bulk transfers. An end at or before the start is on the next day. */
+export interface TransferWindowDTO {
+  days: DayOfWeek[]; start: string; end: string; mode: 'LIMIT' | 'BLOCK'; maxFiles: number | null; maxBytesPerSecond: number | null
+}
+export interface TransferLimitsRequest { zone: string; windows: TransferWindowDTO[] }
+export interface TransferLimitsDTO extends TransferLimitsRequest {
+  connectionId: string
+  /** What applies now, and when that changes. */
+  current: { blocked: boolean; maxFiles: number | null; maxBytesPerSecond: number | null; until: string | null }
+}
 export interface ArchiveActivityDTO { currentFile: string | null; requestedPaths: string[]; currentFiles?: string[] }
 
 export interface TransferJobDTO {
+  /** While a pending job waits for a connection that blocks transfers. */
+  heldUntil?: string | null
   id: string
   operation: TransferOperation
   status: JobStatus

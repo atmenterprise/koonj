@@ -98,6 +98,7 @@ final class TransferDispatch {
                     || !Objects.equals(pool, job.getDispatchPool()) || interactive != (job.getPriority() >= JobService.INTERACTIVE)) {
                 return null;
             }
+            if (!execution.admitClaim(job)) return null;
             var namespaces = reservations.namespaces(id);
             if (namespaces.isEmpty()) throw new IllegalStateException("Pending job lacks storage reservations: " + id);
             var coordination = new ArrayList<>(namespaces);

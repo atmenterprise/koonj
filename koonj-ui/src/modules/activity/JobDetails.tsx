@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { queryKeys } from '../../api/hooks/queries'
-import { compressionLabels, isActiveJob } from '../../api/mappers'
+import { compressionLabels, isActiveJob, queuedLabel } from '../../api/mappers'
 import { transferService } from '../../api/services/transferService'
 import type { PageResponse, TransferJobDTO } from '../../api/types'
 import { LoadingRows, type Navigate } from '../../shared/ui/feedback'
@@ -104,7 +104,8 @@ export function JobDetails({ job, id, actor, navigate }: { job: TransferJobDTO; 
         {job.policyRunId && <div><dt>Automation</dt><dd><a className="underline underline-offset-2" href={runHref(job.policyRunId)}
           onClick={linkHandler(runHref(job.policyRunId), navigate)}>View policy run</a></dd></div>}
         <div><dt>Submitted</dt><dd><JobTime timestamp={job.createdAt} /></dd></div>
-        <div><dt>Started</dt><dd><JobTime timestamp={job.startedAt} fallback={job.status === 'PENDING' ? 'Queued' : 'Not recorded'} /></dd></div>
+        <div><dt>Started</dt><dd><JobTime timestamp={job.startedAt} fallback={job.status === 'PENDING' ? queuedLabel(job) : 'Not recorded'} /></dd></div>
+        {job.heldUntil && <div><dt>On hold until</dt><dd><JobTime timestamp={job.heldUntil} /></dd></div>}
         <div><dt>Finished</dt><dd><JobTime timestamp={job.completedAt} /></dd></div>
         <div><dt>Transferred</dt><dd>{bytes(job.transferredBytes)} / {bytes(job.totalBytes)}</dd></div>
         <div><dt>Failures</dt><dd>{count(job.failedFiles)}</dd></div>
